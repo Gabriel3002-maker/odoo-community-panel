@@ -1,0 +1,13 @@
+[workspace]
+members = ["backend"]
+
+[package]
+name = "sis"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+path = "src/hello_word.rs"
+name = "hello_word"
+
+[dependencies]

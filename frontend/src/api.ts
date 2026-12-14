@@ -1,0 +1,205 @@
+export type Stage = "production" | "staging" | "development";
+
+export interface Environment {
+  id: string;
+  project_id: string;
+  stage: Stage;
+  branch: string;
+  name: string;
+  odoo_version: string;
+  status: string;
+  live_status?: string;
+  quick_update: boolean;
+  activity?: "queued" | "building" | "deploying" | null;
+  last_build?: string | null;
+  url: string;
+  created_at: string;
+}
+
+export interface Project {
+  id: string;
+  name: string;
+  odoo_version: string;
+  created_at: string;
+}
+
+export interface ProjectSummary extends Project {
+  environments: Environment[];
+}
+
+export interface Repo {
+  id: string;
+  repo_url: string;
+  dir: string;
+  branch: string;
+  has_token: boolean;
+  run_tests: boolean;
+  webhook_url: string;
+  webhook_secret: string;
+}
+
+export interface Deployment {
+  id: string;
+  repo_id: string | null;
+  trigger: string;
+  status: string;
+  commit_sha: string | null;
+  commit_message: string | null;
+  commit_author: string | null;
+  log: string;
+  created_at: string;
+  finished_at: string | null;
+}
+
+export interface Build {
+  id: string;
+  instance_id?: string;
+  repo_id: string | null;
+  branch: string;
+  commit_sha: string | null;
+  commit_message: string | null;
+  commit_author: string | null;
+  trigger: string;
+  status: "queued" | "running" | "success" | "failed";
+  run_tests: boolean;
+  summary: string;
+  excerpt: string;
+  log: string;
+  created_at: string;
+  finished_at: string | null;
+}
+
+export interface Backup {
+  id: string;
+  kind: "manual" | "daily" | "pre_restore";
+  status: "running" | "success" | "failed";
+  size_kb: number;
+  detail: string;
+  created_at: string;
+}
+
+export interface Usage {
+  cpu: number;
+  memory_mb: number;
+  memory_limit_mb: number;
+}
+
+export interface Stats {
+  odoo: Usage | null;
+  postgres: Usage | null;
+  database_bytes: number | null;
+  filestore_bytes: number | null;
+  http_ms: number | null;
+}
+
+export interface GitRepo {
+  repo_id: string;
+  dir: string;
+  branch: string;
+  has_token: boolean;
+  changes: { status: string; path: string }[];
+}
+
+const TOKEN_KEY = "token";
+
+export const getToken = () => localStorage.getItem(TOKEN_KEY);
+export const setToken = (t: string) => localStorage.setItem(TOKEN_KEY, t);
+export const clearToken = () => localStorage.removeItem(TOKEN_KEY);
+
+export class UnauthorizedError extends Error {}
+
+async function request(path: string, init: RequestInit = {}): Promise<Response> {
+  const headers = new Headers(init.headers);
+  const token = getToken();
+  if (token) headers.set("Authorization", `Bearer ${token}`);
+  if (init.body) headers.set("Content-Type", "application/json");
+  const res = await fetch(`/api${path}`, { ...init, headers });
+  if (res.status === 401 && token) {
+    clearToken();
+    throw new UnauthorizedError("sesion expirada");
+  }
+  if (!res.ok) {
+    let msg = res.statusText;
+    try {
+      msg = (await res.json()).error ?? msg;
+    } catch {
+      /* respuesta sin JSON */
+    }
+    throw new Error(msg);
+  }
+  return res;
+}
+
+const json = async <T,>(p: string, init?: RequestInit): Promise<T> =>
+  (await request(p, init)).json() as Promise<T>;
+
+const post = <T,>(p: string, body?: unknown) =>
+  json<T>(p, { method: "POST", body: body === undefined ? undefined : JSON.stringify(body) });
+
+export const api = {
+  login: (email: string, password: string) => post<{ token: string }>("/auth/login", { email, password }),
+  register: (email: string, password: string) => post<{ token: string }>("/auth/register", { email, password }),
+
+  projects: () => json<ProjectSummary[]>("/projects"),
+  createProject: (name: string, odoo_version: string, branch: string, email: string, password: string) =>
+    post<{ project: Project; environment: Environment; admin_password: string }>("/projects", {
+      name,
+      odoo_version,
+      branch,
+      admin_email: email,
+      admin_login_password: password,
+    }),
+  project: (id: string) => json<{ project: Project; environments: Environment[] }>(`/projects/${id}`),
+  deleteProject: (id: string) => json(`/projects/${id}`, { method: "DELETE" }),
+  projectBuilds: (id: string) => json<Build[]>(`/projects/${id}/builds`),
+  branches: (projectId: string) => json<{ name: string; repos: string[] }[]>(`/projects/${projectId}/branches`),
+  createEnvironment: (projectId: string, branch: string, stage: Exclude<Stage, "production">) =>
+    post<Environment>(`/projects/${projectId}/environments`, { branch, stage }),
+
+  repos: (projectId: string) => json<Repo[]>(`/projects/${projectId}/repos`),
+  addRepo: (
+    projectId: string,
+    body: { repo_url: string; branch: string; token?: string; run_tests: boolean },
+  ) => post<Repo>(`/projects/${projectId}/repos`, body),
+  updateRepo: (
+    projectId: string,
+    repoId: string,
+    body: { branch: string; token?: string; run_tests: boolean },
+  ) => json<Repo>(`/projects/${projectId}/repos/${repoId}`, { method: "PUT", body: JSON.stringify(body) }),
+  removeRepo: (projectId: string, repoId: string) =>
+    json(`/projects/${projectId}/repos/${repoId}`, { method: "DELETE" }),
+
+  createDatabase: (id: string, email: string, password: string) =>
+    post(`/instances/${id}/database`, { email, password }),
+  installModules: (id: string) => post(`/instances/${id}/modules`),
+  setMode: (id: string, quick_update: boolean) =>
+    json(`/instances/${id}/mode`, { method: "PUT", body: JSON.stringify({ quick_update }) }),
+  backups: (id: string) => json<Backup[]>(`/instances/${id}/backups`),
+  createBackup: (id: string) => post(`/instances/${id}/backups`),
+  deleteBackup: (id: string, backupId: string) => json(`/instances/${id}/backups/${backupId}`, { method: "DELETE" }),
+  restoreBackup: (id: string, backupId: string, target_id: string) =>
+    post(`/instances/${id}/backups/${backupId}/restore`, { target_id }),
+  stats: (id: string) => json<Stats>(`/instances/${id}/stats`),
+  shellTicket: (id: string) => post<{ ticket: string }>(`/instances/${id}/shell`),
+  files: (id: string) => json<string[]>(`/instances/${id}/files`),
+  readFile: (id: string, path: string) => json<{ content: string }>(`/instances/${id}/file?path=${encodeURIComponent(path)}`),
+  writeFile: (id: string, path: string, content: string) =>
+    json(`/instances/${id}/file`, { method: "PUT", body: JSON.stringify({ path, content }) }),
+  applyEdits: (id: string) => post(`/instances/${id}/apply`),
+  upgradeTest: (id: string) => post(`/instances/${id}/upgrade-test`),
+  gitChanges: (id: string) => json<GitRepo[]>(`/instances/${id}/git`),
+  gitCommit: (id: string, repo_id: string, message: string, files: string[]) =>
+    post<{ sha: string; branch: string }>(`/instances/${id}/git/commit`, { repo_id, message, files }),
+  connect: (id: string) => post<{ url: string }>(`/instances/${id}/connect`),
+  start: (id: string) => post(`/instances/${id}/start`),
+  stop: (id: string) => post(`/instances/${id}/stop`),
+  refresh: (id: string) => post(`/instances/${id}/refresh`),
+  removeEnvironment: (id: string) => json(`/instances/${id}`, { method: "DELETE" }),
+  builds: (id: string) => json<Build[]>(`/instances/${id}/builds`),
+  startBuild: (id: string, repoId?: string, branch?: string) =>
+    post<Build>(`/instances/${id}/builds`, { repo_id: repoId, branch }),
+  deploy: (id: string, repoId?: string) => post<Deployment>(`/instances/${id}/deploy`, { repo_id: repoId }),
+  deployments: (id: string) => json<Deployment[]>(`/instances/${id}/deployments`),
+  logs: async (id: string, tail = 300) => (await request(`/instances/${id}/logs?tail=${tail}`)).text(),
+  report: async (envId: string, jobId: string) => (await request(`/instances/${envId}/report/${jobId}`)).text(),
+};
