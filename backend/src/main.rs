@@ -8,19 +8,21 @@ use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
 };
-use tower_http::{cors::CorsLayer, trace::TraceLayer};
+use tower_http::trace::TraceLayer;
 use uuid::Uuid;
 
 mod auth;
+mod backups;
 mod builds;
 mod config;
 mod db;
 mod docker;
 mod error;
-mod handlers;
-mod models;
 mod github;
-mod backups;
+mod handlers;
+mod idle;
+mod models;
+mod offsite;
 mod reports;
 mod tools;
 mod watcher;
@@ -34,7 +36,7 @@ pub struct AppState {
     pub config: Config,
     pub orchestrator: Orchestrator,
     locks: Arc<Mutex<HashMap<Uuid, Arc<tokio::sync::Mutex<()>>>>>,
-    /// Single-use shell tickets: environment and when it was issued.
+    /// Single-use tickets (shell: environment id; download: backup id) and when they were issued.
     pub tickets: Arc<Mutex<HashMap<String, (Uuid, std::time::Instant)>>>,
 }
 
@@ -50,19 +52,65 @@ async fn main() -> anyhow::Result<()> {
     env_logger::init();
 
     let config = Config::from_env();
+
+    // `create-user <email> [--only-first]`, with the password on stdin.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("create-user") {
+        let email = args.get(1).ok_or_else(|| anyhow::anyhow!("uso: create-user <email>"))?;
+        let mut password = String::new();
+        std::io::stdin().read_line(&mut password)?;
+        let db = db::connect(&config).await?;
+        let only_first = args.iter().any(|a| a == "--only-first");
+        let done = handlers::auth::create_user(&db, email, password.trim_end_matches(['\r', '\n']), only_first)
+            .await
+            .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+        println!("{done}");
+        return Ok(());
+    }
+
+    config.check()?;
     let db = db::init(&config).await?;
     let orchestrator = Orchestrator::connect(config.clone())?;
     let addr = config.server_addr.clone();
-    let state = AppState { db, config, orchestrator, locks: Default::default(), tickets: Default::default() };
+    let state = AppState {
+        db,
+        config,
+        orchestrator,
+        locks: Default::default(),
+        tickets: Default::default(),
+    };
 
     tokio::spawn(watcher::run(state.clone()));
     tokio::spawn(backups::run(state.clone()));
+    tokio::spawn(idle::run(state.clone()));
 
     let app = Router::new()
         .route("/health", get(handlers::health))
         .route("/instances/:id/backups", get(backups::list).post(backups::create))
-        .route("/instances/:id/backups/:backup_id", axum::routing::delete(backups::delete))
+        .route(
+            "/instances/:id/idle-stop",
+            get(idle::get_setting).put(idle::set_setting),
+        )
+        .route(
+            "/instances/:id/backup-schedule",
+            get(backups::get_schedule).put(backups::set_schedule),
+        )
+        .route(
+            "/instances/:id/backups/:backup_id",
+            axum::routing::delete(backups::delete),
+        )
         .route("/instances/:id/backups/:backup_id/restore", post(backups::restore))
+        .route("/instances/:id/backups/:backup_id/upload", post(offsite::upload_now))
+        .route(
+            "/instances/:id/backups/:backup_id/download",
+            get(offsite::download).post(offsite::download_ticket),
+        )
+        .route(
+            "/projects/:id/storage",
+            get(offsite::get_storage)
+                .put(offsite::put_storage)
+                .delete(offsite::delete_storage),
+        )
         .route("/instances/:id/stats", get(tools::stats))
         .route("/instances/:id/shell", post(tools::shell_ticket))
         .route("/instances/:id/shell/ws", get(tools::shell))
@@ -84,7 +132,10 @@ async fn main() -> anyhow::Result<()> {
             "/projects/:id",
             get(handlers::projects::get_project).delete(handlers::projects::delete_project),
         )
-        .route("/projects/:id/environments", post(handlers::projects::create_environment))
+        .route(
+            "/projects/:id/environments",
+            post(handlers::projects::create_environment),
+        )
         .route("/projects/:id/builds", get(handlers::projects::list_project_builds))
         .route(
             "/projects/:id/repos",
@@ -106,12 +157,14 @@ async fn main() -> anyhow::Result<()> {
         .route("/instances/:id/stop", post(handlers::instances::stop))
         .route("/instances/:id/logs", get(handlers::instances::logs))
         .route("/instances/:id/refresh", post(handlers::projects::refresh_environment))
-        .route("/instances/:id/builds", get(builds::list_builds).post(builds::create_build))
+        .route(
+            "/instances/:id/builds",
+            get(builds::list_builds).post(builds::create_build),
+        )
         .route("/instances/:id/deploy", post(handlers::repo::deploy))
         .route("/instances/:id/deployments", get(handlers::repo::deployments))
         .route("/webhooks/github/:id", post(handlers::repo::github_webhook))
         .layer(TraceLayer::new_for_http())
-        .layer(CorsLayer::permissive())
         .with_state(state);
 
     let listener = tokio::net::TcpListener::bind(&addr).await?;

@@ -7,7 +7,10 @@ use std::{collections::BTreeMap, time::Duration};
 pub type Branches = BTreeMap<String, String>;
 
 pub async fn branches(repo_url: &str, token: Option<&str>) -> Result<Branches, String> {
-    let url = format!("{}.git/info/refs?service=git-upload-pack", repo_url.trim_end_matches(".git"));
+    let url = format!(
+        "{}.git/info/refs?service=git-upload-pack",
+        repo_url.trim_end_matches(".git")
+    );
     let mut req = reqwest::Client::new()
         .get(url)
         .header("User-Agent", "git/2.0 (odoo-community)")
@@ -15,11 +18,20 @@ pub async fn branches(repo_url: &str, token: Option<&str>) -> Result<Branches, S
     if let Some(t) = token {
         req = req.basic_auth("x-access-token", Some(t));
     }
-    let res = req.send().await.map_err(|e| format!("no se pudo contactar GitHub: {e}"))?;
+    let res = req
+        .send()
+        .await
+        .map_err(|e| format!("no se pudo contactar GitHub: {e}"))?;
     if !res.status().is_success() {
-        return Err(format!("GitHub respondio {} (revisa la URL y el token)", res.status().as_u16()));
+        return Err(format!(
+            "GitHub respondio {} (revisa la URL y el token)",
+            res.status().as_u16()
+        ));
     }
-    let body = res.bytes().await.map_err(|e| format!("respuesta de GitHub incompleta: {e}"))?;
+    let body = res
+        .bytes()
+        .await
+        .map_err(|e| format!("respuesta de GitHub incompleta: {e}"))?;
     Ok(parse_refs(&body))
 }
 
@@ -27,7 +39,10 @@ pub async fn branches(repo_url: &str, token: Option<&str>) -> Result<Branches, S
 fn parse_refs(mut body: &[u8]) -> Branches {
     let mut out = Branches::new();
     while body.len() >= 4 {
-        let Some(len) = std::str::from_utf8(&body[..4]).ok().and_then(|h| usize::from_str_radix(h, 16).ok()) else {
+        let Some(len) = std::str::from_utf8(&body[..4])
+            .ok()
+            .and_then(|h| usize::from_str_radix(h, 16).ok())
+        else {
             break;
         };
         if len < 4 {

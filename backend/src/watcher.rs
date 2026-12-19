@@ -14,7 +14,10 @@ use uuid::Uuid;
 
 /// POLL_SECONDS sets the interval; 0 turns watching off.
 pub async fn run(s: AppState) {
-    let secs: u64 = std::env::var("POLL_SECONDS").ok().and_then(|v| v.parse().ok()).unwrap_or(60);
+    let secs: u64 = std::env::var("POLL_SECONDS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(60);
     if secs == 0 {
         return;
     }
@@ -52,7 +55,10 @@ async fn tick(s: &AppState) -> Result<(), DbErr> {
 
 async fn check(s: &AppState, env: &instance::Model, r: &repo::Model, heads: &Branches) -> Result<(), DbErr> {
     // Same rule as a deploy: the environment's branch, else the repo's default one.
-    let Some((branch, head)) = heads.get_key_value(&env.branch).or_else(|| heads.get_key_value(&r.branch)) else {
+    let Some((branch, head)) = heads
+        .get_key_value(&env.branch)
+        .or_else(|| heads.get_key_value(&r.branch))
+    else {
         return Ok(());
     };
     let seen = watch::Entity::find()
@@ -116,15 +122,24 @@ async fn check(s: &AppState, env: &instance::Model, r: &repo::Model, heads: &Bra
             }
             start_deploy(s, env, vec![r.clone()], "push").await.map(|_| ())
         } else {
-            let repos = repo::Entity::find().filter(repo::Column::ProjectId.eq(env.project_id)).all(&s.db).await?;
-            builds::start_build(s, env, repos, Some(r), branch, "push", true).await.map(|_| ())
+            let repos = repo::Entity::find()
+                .filter(repo::Column::ProjectId.eq(env.project_id))
+                .all(&s.db)
+                .await?;
+            builds::start_build(s, env, repos, Some(r), branch, "push", true)
+                .await
+                .map(|_| ())
         };
         if let Err(e) = started {
             log::warn!("entorno {}: no se pudo procesar el commit: {e:?}", env.name);
             return Ok(());
         }
     }
-    let update = watch::ActiveModel { id: Set(seen.id), sha: Set(head.clone()), ..Default::default() };
+    let update = watch::ActiveModel {
+        id: Set(seen.id),
+        sha: Set(head.clone()),
+        ..Default::default()
+    };
     update.update(&s.db).await?;
     Ok(())
 }

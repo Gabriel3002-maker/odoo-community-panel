@@ -1,5 +1,6 @@
 use crate::{
     auth::AuthUser,
+    docker::GitCheckout,
     error::AppError,
     handlers::{
         instances::owned,
@@ -12,9 +13,7 @@ use axum::{
     extract::{Path, State},
     Json,
 };
-use sea_orm::{
-    ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect, Set,
-};
+use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect, Set};
 use serde::Deserialize;
 use serde_json::json;
 use std::time::Duration;
@@ -33,7 +32,11 @@ pub struct Analysis {
 }
 
 fn failed(summary: impl Into<String>) -> Analysis {
-    Analysis { ok: false, summary: summary.into(), excerpt: String::new() }
+    Analysis {
+        ok: false,
+        summary: summary.into(),
+        excerpt: String::new(),
+    }
 }
 
 pub(crate) fn is_log_start(line: &str) -> bool {
@@ -60,14 +63,20 @@ fn head_tail(s: &str, head: usize, tail: usize) -> String {
         return s.to_string();
     }
     let start: String = s.chars().take(head).collect();
-    format!("{start}\n[... {} caracteres omitidos ...]\n{}", n - head - tail, tail_chars(s, tail))
+    format!(
+        "{start}\n[... {} caracteres omitidos ...]\n{}",
+        n - head - tail,
+        tail_chars(s, tail)
+    )
 }
 
 /// Ids inserted twice by one data file, read from the batch Odoo logs when Postgres rejects it.
 fn repeated_ids(log: &str) -> Vec<String> {
     let mut seen = std::collections::HashSet::new();
     let mut repeated = Vec::new();
-    let Some(batch) = log.lines().find(|l| l.contains("INSERT INTO ir_model_data")) else { return repeated };
+    let Some(batch) = log.lines().find(|l| l.contains("INSERT INTO ir_model_data")) else {
+        return repeated;
+    };
     for row in batch.split("('").skip(1) {
         let mut parts = row.split("','");
         if let (Some(module), Some(name)) = (parts.next(), parts.next()) {
@@ -84,15 +93,26 @@ fn repeated_ids(log: &str) -> Vec<String> {
 fn explain(log: &str) -> Option<String> {
     if log.contains("cannot affect row a second time") {
         let ids = repeated_ids(log);
-        let which = if ids.is_empty() { String::new() } else { format!(": {}", ids.join(", ")) };
+        let which = if ids.is_empty() {
+            String::new()
+        } else {
+            format!(": {}", ids.join(", "))
+        };
         return Some(format!(
             "ID repetido en un archivo de datos (normalmente security/ir.model.access.csv){which}. Deja una sola linea."
         ));
     }
     if log.contains("does not exist in registry") {
-        return log.lines().rev().find(|l| l.contains("does not exist in registry")).map(|l| {
-            format!("{} Revisa 'depends' en el manifest y que el modulo sea para esta version de Odoo.", l.trim())
-        });
+        return log
+            .lines()
+            .rev()
+            .find(|l| l.contains("does not exist in registry"))
+            .map(|l| {
+                format!(
+                    "{} Revisa 'depends' en el manifest y que el modulo sea para esta version de Odoo.",
+                    l.trim()
+                )
+            });
     }
     None
 }
@@ -105,12 +125,20 @@ pub fn analyze(exit: i64, log: &str) -> Analysis {
         let hits: Vec<&&str> = lines.iter().filter(|l| l.starts_with(marker)).collect();
         if let Some(first) = hits.first() {
             let excerpt = hits.iter().map(|l| **l).collect::<Vec<_>>().join("\n");
-            return Analysis { ok: false, summary: first.chars().take(300).collect(), excerpt };
+            return Analysis {
+                ok: false,
+                summary: first.chars().take(300).collect(),
+                excerpt,
+            };
         }
     }
 
-    let errors: Vec<usize> =
-        lines.iter().enumerate().filter(|(_, l)| is_error_line(l)).map(|(i, _)| i).collect();
+    let errors: Vec<usize> = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| is_error_line(l))
+        .map(|(i, _)| i)
+        .collect();
     if let Some(&first) = errors.first() {
         let mut end = first + 1;
         while end < lines.len() && !is_log_start(lines[end]) && end - first < 60 {
@@ -124,7 +152,9 @@ pub fn analyze(exit: i64, log: &str) -> Analysis {
             .find(|l| {
                 !l.trim().is_empty()
                     && !l.starts_with(char::is_whitespace)
-                    && !["Traceback", "During handling", "The above exception"].iter().any(|p| l.starts_with(p))
+                    && !["Traceback", "During handling", "The above exception"]
+                        .iter()
+                        .any(|p| l.starts_with(p))
             })
             .filter(|_| block.iter().any(|l| l.starts_with("Traceback")));
         let message = match exception {
@@ -138,7 +168,11 @@ pub fn analyze(exit: i64, log: &str) -> Analysis {
             message
         };
         let excerpt = tail_chars(&lines[first..end].join("\n"), MAX_EXCERPT_CHARS);
-        return Analysis { ok: false, summary, excerpt };
+        return Analysis {
+            ok: false,
+            summary,
+            excerpt,
+        };
     }
 
     if exit != 0 {
@@ -155,7 +189,11 @@ pub fn analyze(exit: i64, log: &str) -> Analysis {
         .find_map(|l| l.strip_prefix("Modulos a instalar: "))
         .map(|m| m.split(',').count())
         .unwrap_or(0);
-    Analysis { ok: true, summary: format!("Instalacion OK ({count} modulos)"), excerpt: String::new() }
+    Analysis {
+        ok: true,
+        summary: format!("Instalacion OK ({count} modulos)"),
+        excerpt: String::new(),
+    }
 }
 
 /// Turns the output of a failed clone/fetch into a short reason a developer can act on.
@@ -186,15 +224,23 @@ pub(crate) fn sha_from(out: &str) -> Option<String> {
 
 /// (author, subject) as printed by the git helper.
 pub(crate) fn commit_info(out: &str) -> Option<(String, String)> {
-    let (author, subject) = out.lines().rev().find_map(|l| l.strip_prefix("COMMIT_INFO "))?.split_once('\t')?;
+    let (author, subject) = out
+        .lines()
+        .rev()
+        .find_map(|l| l.strip_prefix("COMMIT_INFO "))?
+        .split_once('\t')?;
     Some((author.to_string(), subject.chars().take(200).collect()))
 }
 
 /// Best-effort commit status on GitHub (needs a token with repo:status); never fails the build.
 async fn post_status(link: &repo::Model, sha: &str, state: &str, description: &str) {
     let Some(token) = &link.token else { return };
-    let Ok((clone_url, _)) = parse_repo(&link.repo_url) else { return };
-    let path = clone_url.trim_start_matches("https://github.com/").trim_end_matches(".git");
+    let Ok((clone_url, _)) = parse_repo(&link.repo_url) else {
+        return;
+    };
+    let path = clone_url
+        .trim_start_matches("https://github.com/")
+        .trim_end_matches(".git");
     let description: String = description.chars().take(140).collect();
     let res = reqwest::Client::new()
         .post(format!("https://api.github.com/repos/{path}/statuses/{sha}"))
@@ -323,7 +369,9 @@ async fn run_build_task(
     let mut checkout_failure: Option<(Analysis, String)> = None;
 
     for r in &repos {
-        let Ok((clone_url, dir)) = parse_repo(&r.repo_url) else { continue };
+        let Ok((clone_url, dir)) = parse_repo(&r.repo_url) else {
+            continue;
+        };
         let is_target = Some(r.id) == target_id;
         // The target repo is built exactly at the pushed branch; the others follow the environment's
         // branch, falling back to their default branch.
@@ -334,7 +382,15 @@ async fn run_build_task(
         };
         match st
             .orchestrator
-            .run_git_deploy(&volume, &inst.name, &clone_url, b, fallback, &dir, r.token.as_deref())
+            .run_git_deploy(&GitCheckout {
+                volume: &volume,
+                name: &inst.name,
+                repo_url: &clone_url,
+                branch: b,
+                fallback,
+                dir: &dir,
+                token: r.token.as_deref(),
+            })
             .await
         {
             Ok((0, out)) => {
@@ -378,7 +434,10 @@ async fn run_build_task(
                     log::error!("build {build_id}: {e}");
                 }
             }
-            let scope = target.as_ref().and_then(|t| parse_repo(&t.repo_url).ok()).map(|(_, d)| d);
+            let scope = target
+                .as_ref()
+                .and_then(|t| parse_repo(&t.repo_url).ok())
+                .map(|(_, d)| d);
             match st
                 .orchestrator
                 .run_build(
@@ -469,13 +528,17 @@ pub async fn create_build(
         (Some(t), b) => b.unwrap_or_else(|| t.branch.clone()),
         (None, None) => "*".to_string(),
         (None, Some(_)) => {
-            return Err(AppError::BadRequest("indica repo_id para construir una rama concreta".into()))
+            return Err(AppError::BadRequest(
+                "indica repo_id para construir una rama concreta".into(),
+            ))
         }
     };
     if target.is_some() && !valid_branch(&branch) {
         return Err(AppError::BadRequest("branch invalida".into()));
     }
-    Ok(Json(start_build(&s, &inst, repos, target.as_ref(), &branch, "manual", false).await?))
+    Ok(Json(
+        start_build(&s, &inst, repos, target.as_ref(), &branch, "manual", false).await?,
+    ))
 }
 
 pub async fn list_builds(
@@ -552,8 +615,16 @@ odoo.exceptions.UserError: Unable to install module \"m\" because an external de
         assert_eq!(git_failure("zz", flaky, 1), "La rama 'zz' no existe en el repositorio");
         let private = "fatal: could not read Username for 'https://github.com': terminal prompts disabled\n";
         assert!(git_failure("main", private, 1).contains("configura un token"));
-        assert!(git_failure("main", "fatal: unable to access: Could not resolve host: github.com\n", 1).contains("DNS"));
-        assert_eq!(git_failure("main", "boom\n", 7), "No se pudo clonar la rama 'main' (git codigo 7)");
+        assert!(git_failure(
+            "main",
+            "fatal: unable to access: Could not resolve host: github.com\n",
+            1
+        )
+        .contains("DNS"));
+        assert_eq!(
+            git_failure("main", "boom\n", 7),
+            "No se pudo clonar la rama 'main' (git codigo 7)"
+        );
     }
 
     #[test]
@@ -565,10 +636,16 @@ odoo.exceptions.UserError: Unable to install module \"m\" because an external de
 
     #[test]
     fn script_markers_win() {
-        let a = analyze(3, "NO_MODULES: no se encontro ningun modulo instalable (__manifest__.py) en la rama\n");
+        let a = analyze(
+            3,
+            "NO_MODULES: no se encontro ningun modulo instalable (__manifest__.py) en la rama\n",
+        );
         assert!(!a.ok);
         assert!(a.summary.starts_with("NO_MODULES"));
-        let b = analyze(124, "2026-12-13 03:12:51,000 1 INFO d l: x\nTIMEOUT: el build supero 25 minutos y fue cancelado");
+        let b = analyze(
+            124,
+            "2026-12-13 03:12:51,000 1 INFO d l: x\nTIMEOUT: el build supero 25 minutos y fue cancelado",
+        );
         assert!(b.summary.starts_with("TIMEOUT"));
     }
 
@@ -582,7 +659,7 @@ odoo.exceptions.UserError: Unable to install module \"m\" because an external de
     #[test]
     fn long_logs_keep_head_and_tail() {
         let log = format!("HEAD{}TAIL", "x".repeat(100));
-        assert_eq!(head_tail(&log, 4, 4), format!("HEAD\n[... 100 caracteres omitidos ...]\nTAIL"));
+        assert_eq!(head_tail(&log, 4, 4), "HEAD\n[... 100 caracteres omitidos ...]\nTAIL");
         assert_eq!(head_tail("short", 10, 10), "short");
     }
 

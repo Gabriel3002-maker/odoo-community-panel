@@ -1,9 +1,8 @@
 use crate::config::Config;
 use bollard::{
     container::{
-        Config as ContainerConfig, CreateContainerOptions, LogOutput, LogsOptions,
-        RemoveContainerOptions, RestartContainerOptions, StartContainerOptions,
-        StopContainerOptions, WaitContainerOptions,
+        Config as ContainerConfig, CreateContainerOptions, LogOutput, LogsOptions, RemoveContainerOptions,
+        RestartContainerOptions, StartContainerOptions, StopContainerOptions, WaitContainerOptions,
     },
     image::CreateImageOptions,
     models::{HostConfig, RestartPolicy, RestartPolicyNameEnum},
@@ -38,7 +37,7 @@ if [ -d /opt/odoo-panel/odoo_panel_connect ]; then
   SW="base,web,odoo_panel_connect"
   if [ -d /usr/lib/python3/dist-packages/odoo/addons/rpc ]; then SW="base,rpc,web,odoo_panel_connect"; fi
 fi
-{ grep -v -e '^admin_passwd' -e '^addons_path' -e '^server_wide_modules' /etc/odoo/odoo.conf; echo "admin_passwd = $ADMIN_PASSWD"; echo "addons_path = $AP"; if [ -n "$SW" ]; then echo "server_wide_modules = $SW"; fi; } > /tmp/odoo.conf && cat /tmp/odoo.conf > /etc/odoo/odoo.conf && exec /entrypoint.sh odoo"#;
+{ grep -v -e '^admin_passwd' -e '^addons_path' -e '^server_wide_modules' -e '^proxy_mode' /etc/odoo/odoo.conf; echo "admin_passwd = $ADMIN_PASSWD"; echo "addons_path = $AP"; if [ -n "$SW" ]; then echo "server_wide_modules = $SW"; fi; if [ -n "$PROXY_MODE" ]; then echo "proxy_mode = True"; fi; } > /tmp/odoo.conf && cat /tmp/odoo.conf > /etc/odoo/odoo.conf && exec /entrypoint.sh odoo"#;
 
 // Finds installable modules under /mnt/extra-addons. Every repo contributes to the addons paths
 // (so dependencies across repos resolve); only modules under $SCOPE (a repo dir) are installed.
@@ -306,9 +305,27 @@ env.cr.commit()
 mod backup;
 pub mod exec;
 pub mod git;
+mod offsite;
+mod proxy;
 mod upgrade;
 
 const GIT_IMAGE: &str = "alpine/git:latest";
+
+/// What `run_git_deploy` fetches and where it puts it.
+#[derive(Clone, Copy)]
+pub struct GitCheckout<'a> {
+    /// Addons volume that receives the code.
+    pub volume: &'a str,
+    /// Environment the helper container is named after.
+    pub name: &'a str,
+    pub repo_url: &'a str,
+    pub branch: &'a str,
+    /// Branch to use when `branch` does not exist in the repo.
+    pub fallback: Option<&'a str>,
+    /// Folder inside the volume.
+    pub dir: &'a str,
+    pub token: Option<&'a str>,
+}
 
 // Token goes in an HTTP header via argv (never in the remote URL / .git/config).
 const GIT_SCRIPT: &str = r#"set -e
@@ -353,7 +370,10 @@ pub struct Orchestrator {
 
 impl Orchestrator {
     pub fn connect(config: Config) -> anyhow::Result<Self> {
-        Ok(Self { docker: Docker::connect_with_local_defaults()?, config })
+        Ok(Self {
+            docker: Docker::connect_with_local_defaults()?,
+            config,
+        })
     }
 
     async fn ensure_image(&self, image: &str) -> Result<(), bollard::errors::Error> {
@@ -362,7 +382,11 @@ impl Orchestrator {
         }
         let (repo, tag) = image.split_once(':').unwrap_or((image, "latest"));
         let mut stream = self.docker.create_image(
-            Some(CreateImageOptions { from_image: repo, tag, ..Default::default() }),
+            Some(CreateImageOptions {
+                from_image: repo,
+                tag,
+                ..Default::default()
+            }),
             None,
             None,
         );
@@ -374,11 +398,19 @@ impl Orchestrator {
 
     async fn ensure_network(&self) -> Result<(), bollard::errors::Error> {
         let net = &self.config.docker_network;
-        if self.docker.inspect_network(net, None::<InspectNetworkOptions<String>>).await.is_ok() {
+        if self
+            .docker
+            .inspect_network(net, None::<InspectNetworkOptions<String>>)
+            .await
+            .is_ok()
+        {
             return Ok(());
         }
         self.docker
-            .create_network(CreateNetworkOptions { name: net.as_str(), ..Default::default() })
+            .create_network(CreateNetworkOptions {
+                name: net.as_str(),
+                ..Default::default()
+            })
             .await?;
         Ok(())
     }
@@ -409,11 +441,13 @@ impl Orchestrator {
         self.ensure_image(&odoo_image).await?;
 
         let db = db_name(name);
-        let host = format!("{name}.{}", self.config.base_domain);
 
         self.docker
             .create_container(
-                Some(CreateContainerOptions { name: db.as_str(), platform: None }),
+                Some(CreateContainerOptions {
+                    name: db.as_str(),
+                    platform: None,
+                }),
                 ContainerConfig {
                     image: Some(self.config.postgres_image.clone()),
                     env: Some(vec![
@@ -426,11 +460,14 @@ impl Orchestrator {
                 },
             )
             .await?;
-        self.docker.start_container(&db, None::<StartContainerOptions<String>>).await?;
+        self.docker
+            .start_container(&db, None::<StartContainerOptions<String>>)
+            .await?;
 
-        self.create_odoo_container(name, odoo_version, db_password, admin_password, panel_secret).await?;
+        self.create_odoo_container(name, odoo_version, db_password, admin_password, panel_secret)
+            .await?;
 
-        Ok(format!("http://{host}"))
+        Ok(self.config.environment_url(name))
     }
 
     async fn create_odoo_container(
@@ -450,7 +487,10 @@ impl Orchestrator {
         let labels: HashMap<String, String> = [
             ("traefik.enable".to_string(), "true".to_string()),
             (format!("traefik.http.routers.{app}.rule"), format!("Host(`{host}`)")),
-            (format!("traefik.http.services.{app}.loadbalancer.server.port"), "8069".to_string()),
+            (
+                format!("traefik.http.services.{app}.loadbalancer.server.port"),
+                "8069".to_string(),
+            ),
             ("traefik.docker.network".to_string(), self.config.docker_network.clone()),
             ("odoo-community.instance".to_string(), name.to_string()),
         ]
@@ -459,7 +499,10 @@ impl Orchestrator {
 
         self.docker
             .create_container(
-                Some(CreateContainerOptions { name: app.as_str(), platform: None }),
+                Some(CreateContainerOptions {
+                    name: app.as_str(),
+                    platform: None,
+                }),
                 ContainerConfig {
                     image: Some(odoo_image),
                     env: Some(vec![
@@ -468,12 +511,13 @@ impl Orchestrator {
                         format!("PASSWORD={db_password}"),
                         format!("ADMIN_PASSWD={admin_password}"),
                         format!("PANEL_SECRET={panel_secret}"),
+                        // Behind TLS Odoo has to trust the proxy to build https addresses.
+                        format!(
+                            "PROXY_MODE={}",
+                            if self.config.public_scheme == "https" { "1" } else { "" }
+                        ),
                     ]),
-                    entrypoint: Some(vec![
-                        "/bin/sh".into(),
-                        "-c".into(),
-                        ODOO_START_SCRIPT.into(),
-                    ]),
+                    entrypoint: Some(vec!["/bin/sh".into(), "-c".into(), ODOO_START_SCRIPT.into()]),
                     labels: Some(labels),
                     host_config: Some(self.host_config(vec![
                         format!("{app}-data:/var/lib/odoo"),
@@ -484,7 +528,9 @@ impl Orchestrator {
                 },
             )
             .await?;
-        self.docker.start_container(&app, None::<StartContainerOptions<String>>).await?;
+        self.docker
+            .start_container(&app, None::<StartContainerOptions<String>>)
+            .await?;
         Ok(())
     }
 
@@ -523,11 +569,21 @@ impl Orchestrator {
             self.install_panel_addon(name).await?;
             return Ok(false);
         }
-        self.docker.stop_container(&app, Some(StopContainerOptions { t: 30 })).await.ok();
         self.docker
-            .remove_container(&app, Some(RemoveContainerOptions { force: true, ..Default::default() }))
+            .stop_container(&app, Some(StopContainerOptions { t: 30 }))
+            .await
+            .ok();
+        self.docker
+            .remove_container(
+                &app,
+                Some(RemoveContainerOptions {
+                    force: true,
+                    ..Default::default()
+                }),
+            )
             .await?;
-        self.create_odoo_container(name, odoo_version, db_password, admin_password, panel_secret).await?;
+        self.create_odoo_container(name, odoo_version, db_password, admin_password, panel_secret)
+            .await?;
         Ok(true)
     }
 
@@ -543,7 +599,11 @@ impl Orchestrator {
     ) -> Result<(i64, String), bollard::errors::Error> {
         let short = uuid::Uuid::new_v4().simple().to_string()[..8].to_string();
         // Odoo 19 no longer loads demo data by default.
-        let nodemo = if odoo_version.starts_with("19") { "" } else { "--without-demo=all" };
+        let nodemo = if odoo_version.starts_with("19") {
+            ""
+        } else {
+            "--without-demo=all"
+        };
         self.run_helper(
             &format!("odoo-{name}-createdb-{short}"),
             &format!("odoo:{odoo_version}"),
@@ -577,26 +637,42 @@ impl Orchestrator {
     }
 
     pub async fn start(&self, name: &str) -> Result<(), bollard::errors::Error> {
-        self.docker.start_container(&db_name(name), None::<StartContainerOptions<String>>).await.ok();
-        self.docker.start_container(&odoo_name(name), None::<StartContainerOptions<String>>).await
+        self.docker
+            .start_container(&db_name(name), None::<StartContainerOptions<String>>)
+            .await
+            .ok();
+        self.docker
+            .start_container(&odoo_name(name), None::<StartContainerOptions<String>>)
+            .await
     }
 
     pub async fn stop(&self, name: &str) -> Result<(), bollard::errors::Error> {
-        self.docker.stop_container(&odoo_name(name), Some(StopContainerOptions { t: 30 })).await?;
-        self.docker.stop_container(&db_name(name), Some(StopContainerOptions { t: 30 })).await
+        self.docker
+            .stop_container(&odoo_name(name), Some(StopContainerOptions { t: 30 }))
+            .await?;
+        self.docker
+            .stop_container(&db_name(name), Some(StopContainerOptions { t: 30 }))
+            .await
     }
 
     pub async fn delete_instance(&self, name: &str) -> Result<(), bollard::errors::Error> {
-        let opts = RemoveContainerOptions { force: true, v: true, ..Default::default() };
+        let opts = RemoveContainerOptions {
+            force: true,
+            v: true,
+            ..Default::default()
+        };
         for c in [odoo_name(name), db_name(name)] {
-            self.docker.remove_container(&c, Some(opts.clone())).await.ok();
+            self.docker.remove_container(&c, Some(opts)).await.ok();
         }
         for v in [
             format!("{}-data", odoo_name(name)),
             format!("{}-data", db_name(name)),
             addons_volume(name),
         ] {
-            self.docker.remove_volume(&v, Some(RemoveVolumeOptions { force: true })).await.ok();
+            self.docker
+                .remove_volume(&v, Some(RemoveVolumeOptions { force: true }))
+                .await
+                .ok();
         }
         Ok(())
     }
@@ -612,7 +688,10 @@ impl Orchestrator {
     }
 
     pub async fn remove_volume(&self, volume: &str) {
-        self.docker.remove_volume(volume, Some(RemoveVolumeOptions { force: true })).await.ok();
+        self.docker
+            .remove_volume(volume, Some(RemoveVolumeOptions { force: true }))
+            .await
+            .ok();
     }
 
     /// Runs a throwaway container to completion on the platform network.
@@ -626,13 +705,33 @@ impl Orchestrator {
         binds: Vec<String>,
         timeout: Duration,
     ) -> Result<(i64, String), bollard::errors::Error> {
+        self.run_helper_as(None, container, image, env, script, binds, timeout)
+            .await
+    }
+
+    /// Same as `run_helper`, as a given user instead of the image's default.
+    #[allow(clippy::too_many_arguments)]
+    async fn run_helper_as(
+        &self,
+        user: Option<&str>,
+        container: &str,
+        image: &str,
+        env: Vec<String>,
+        script: &str,
+        binds: Vec<String>,
+        timeout: Duration,
+    ) -> Result<(i64, String), bollard::errors::Error> {
         self.ensure_network().await?;
         self.ensure_image(image).await?;
         self.docker
             .create_container(
-                Some(CreateContainerOptions { name: container, platform: None }),
+                Some(CreateContainerOptions {
+                    name: container,
+                    platform: None,
+                }),
                 ContainerConfig {
                     image: Some(image.to_string()),
+                    user: user.map(String::from),
                     env: Some(env),
                     entrypoint: Some(vec!["/bin/sh".into(), "-c".into(), script.to_string()]),
                     host_config: Some(HostConfig {
@@ -646,11 +745,16 @@ impl Orchestrator {
             .await?;
 
         let result = async {
-            self.docker.start_container(container, None::<StartContainerOptions<String>>).await?;
+            self.docker
+                .start_container(container, None::<StartContainerOptions<String>>)
+                .await?;
             let waited = tokio::time::timeout(timeout, async {
-                let mut wait = self
-                    .docker
-                    .wait_container(container, Some(WaitContainerOptions { condition: "not-running" }));
+                let mut wait = self.docker.wait_container(
+                    container,
+                    Some(WaitContainerOptions {
+                        condition: "not-running",
+                    }),
+                );
                 let mut exit = 0;
                 while let Some(r) = wait.next().await {
                     match r {
@@ -664,7 +768,13 @@ impl Orchestrator {
             .await;
             let (exit, note) = match waited {
                 Ok(r) => (r?, String::new()),
-                Err(_) => (124, format!("\nTIMEOUT: se supero {} minutos y fue cancelado", timeout.as_secs() / 60)),
+                Err(_) => (
+                    124,
+                    format!(
+                        "\nTIMEOUT: se supero {} minutos y fue cancelado",
+                        timeout.as_secs() / 60
+                    ),
+                ),
             };
             let out = self.container_logs(container, 20000).await?;
             Ok((exit, format!("{out}{note}")))
@@ -672,7 +782,14 @@ impl Orchestrator {
         .await;
 
         self.docker
-            .remove_container(container, Some(RemoveContainerOptions { force: true, v: true, ..Default::default() }))
+            .remove_container(
+                container,
+                Some(RemoveContainerOptions {
+                    force: true,
+                    v: true,
+                    ..Default::default()
+                }),
+            )
             .await
             .ok();
         result
@@ -699,12 +816,19 @@ impl Orchestrator {
         let short = uuid::Uuid::new_v4().simple().to_string()[..8].to_string();
         let pg = format!("odoo-{name}-bpg-{short}");
         let pw = uuid::Uuid::new_v4().simple().to_string();
-        let remove = RemoveContainerOptions { force: true, v: true, ..Default::default() };
+        let remove = RemoveContainerOptions {
+            force: true,
+            v: true,
+            ..Default::default()
+        };
 
         let started = async {
             self.docker
                 .create_container(
-                    Some(CreateContainerOptions { name: pg.as_str(), platform: None }),
+                    Some(CreateContainerOptions {
+                        name: pg.as_str(),
+                        platform: None,
+                    }),
                     ContainerConfig {
                         image: Some(self.config.postgres_image.clone()),
                         env: Some(vec![
@@ -714,18 +838,23 @@ impl Orchestrator {
                         ]),
                         host_config: Some(HostConfig {
                             network_mode: Some(self.config.docker_network.clone()),
-                            tmpfs: Some(HashMap::from([("/var/lib/postgresql/data".to_string(), "rw".to_string())])),
+                            tmpfs: Some(HashMap::from([(
+                                "/var/lib/postgresql/data".to_string(),
+                                "rw".to_string(),
+                            )])),
                             ..Default::default()
                         }),
                         ..Default::default()
                     },
                 )
                 .await?;
-            self.docker.start_container(&pg, None::<StartContainerOptions<String>>).await
+            self.docker
+                .start_container(&pg, None::<StartContainerOptions<String>>)
+                .await
         }
         .await;
         if let Err(e) = started {
-            self.docker.remove_container(&pg, Some(remove.clone())).await.ok();
+            self.docker.remove_container(&pg, Some(remove)).await.ok();
             return Err(e);
         }
 
@@ -744,7 +873,10 @@ impl Orchestrator {
                 ],
                 BUILD_SCRIPT,
                 // The second volume keeps the prepared dependencies between builds.
-                vec![format!("{volume}:/mnt/extra-addons"), format!("odoo-build-cache-{odoo_version}:/var/lib/odoo")],
+                vec![
+                    format!("{volume}:/mnt/extra-addons"),
+                    format!("odoo-build-cache-{odoo_version}:/var/lib/odoo"),
+                ],
                 timeout,
             )
             .await;
@@ -807,7 +939,12 @@ impl Orchestrator {
     }
 
     /// Replaces the contents of volume `to` with those of volume `from`.
-    pub async fn mirror_volume(&self, name: &str, from: &str, to: &str) -> Result<(i64, String), bollard::errors::Error> {
+    pub async fn mirror_volume(
+        &self,
+        name: &str,
+        from: &str,
+        to: &str,
+    ) -> Result<(i64, String), bollard::errors::Error> {
         let short = uuid::Uuid::new_v4().simple().to_string()[..8].to_string();
         self.run_helper(
             &format!("odoo-{name}-snap-{short}"),
@@ -854,25 +991,29 @@ impl Orchestrator {
     }
 
     pub async fn stop_odoo(&self, name: &str) -> Result<(), bollard::errors::Error> {
-        self.docker.stop_container(&odoo_name(name), Some(StopContainerOptions { t: 30 })).await
+        self.docker
+            .stop_container(&odoo_name(name), Some(StopContainerOptions { t: 30 }))
+            .await
     }
 
     pub async fn start_odoo(&self, name: &str) -> Result<(), bollard::errors::Error> {
-        self.docker.start_container(&odoo_name(name), None::<StartContainerOptions<String>>).await
+        self.docker
+            .start_container(&odoo_name(name), None::<StartContainerOptions<String>>)
+            .await
     }
 
     /// Clones or updates the repo into `volume` using a throwaway git container.
     /// Returns (exit code, combined output); the last output line is the commit sha.
-    pub async fn run_git_deploy(
-        &self,
-        volume: &str,
-        name: &str,
-        repo_url: &str,
-        branch: &str,
-        fallback: Option<&str>,
-        dir: &str,
-        token: Option<&str>,
-    ) -> Result<(i64, String), bollard::errors::Error> {
+    pub async fn run_git_deploy(&self, checkout: &GitCheckout<'_>) -> Result<(i64, String), bollard::errors::Error> {
+        let GitCheckout {
+            volume,
+            name,
+            repo_url,
+            branch,
+            fallback,
+            dir,
+            token,
+        } = *checkout;
         self.ensure_image(GIT_IMAGE).await?;
         let helper = format!("odoo-{name}-git-{}", uuid::Uuid::new_v4().simple());
         let mut env = vec![
@@ -887,7 +1028,10 @@ impl Orchestrator {
         }
         self.docker
             .create_container(
-                Some(CreateContainerOptions { name: helper.as_str(), platform: None }),
+                Some(CreateContainerOptions {
+                    name: helper.as_str(),
+                    platform: None,
+                }),
                 ContainerConfig {
                     image: Some(GIT_IMAGE.to_string()),
                     env: Some(env),
@@ -902,10 +1046,15 @@ impl Orchestrator {
             .await?;
 
         let result = async {
-            self.docker.start_container(&helper, None::<StartContainerOptions<String>>).await?;
-            let mut wait = self
-                .docker
-                .wait_container(&helper, Some(WaitContainerOptions { condition: "not-running" }));
+            self.docker
+                .start_container(&helper, None::<StartContainerOptions<String>>)
+                .await?;
+            let mut wait = self.docker.wait_container(
+                &helper,
+                Some(WaitContainerOptions {
+                    condition: "not-running",
+                }),
+            );
             let mut exit = 0;
             while let Some(r) = wait.next().await {
                 match r {
@@ -920,17 +1069,19 @@ impl Orchestrator {
         .await;
 
         self.docker
-            .remove_container(&helper, Some(RemoveContainerOptions { force: true, ..Default::default() }))
+            .remove_container(
+                &helper,
+                Some(RemoveContainerOptions {
+                    force: true,
+                    ..Default::default()
+                }),
+            )
             .await
             .ok();
         result
     }
 
-    async fn container_logs(
-        &self,
-        container: &str,
-        tail: usize,
-    ) -> Result<String, bollard::errors::Error> {
+    async fn container_logs(&self, container: &str, tail: usize) -> Result<String, bollard::errors::Error> {
         let mut stream = self.docker.logs(
             container,
             Some(LogsOptions::<String> {
@@ -943,9 +1094,9 @@ impl Orchestrator {
         let mut out = String::new();
         while let Some(chunk) = stream.next().await {
             match chunk? {
-                LogOutput::StdOut { message }
-                | LogOutput::StdErr { message }
-                | LogOutput::Console { message } => out.push_str(&String::from_utf8_lossy(&message)),
+                LogOutput::StdOut { message } | LogOutput::StdErr { message } | LogOutput::Console { message } => {
+                    out.push_str(&String::from_utf8_lossy(&message))
+                }
                 _ => {}
             }
         }

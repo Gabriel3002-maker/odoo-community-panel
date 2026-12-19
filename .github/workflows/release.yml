@@ -1,0 +1,56 @@
+name: release
+
+# Publishing a tag such as v0.1.0 builds the panel images and the installer.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+  packages: write
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE: ghcr.io/${{ github.repository }}
+
+jobs:
+  images:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        part: [backend, web]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/${{ matrix.part }}.Dockerfile
+          push: true
+          cache-from: type=gha,scope=${{ matrix.part }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.part }}
+          tags: |
+            ${{ env.IMAGE }}-${{ matrix.part }}:latest
+            ${{ env.IMAGE }}-${{ matrix.part }}:${{ github.ref_name }}
+
+  installer:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup target add x86_64-unknown-linux-musl
+      - run: cargo test -p odoo-panel-install
+      - run: cargo build --release -p odoo-panel-install --target x86_64-unknown-linux-musl
+      - run: |
+          cp target/x86_64-unknown-linux-musl/release/odoo-panel-install odoo-panel-install-linux-x86_64
+          sha256sum odoo-panel-install-linux-x86_64 > odoo-panel-install-linux-x86_64.sha256
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            odoo-panel-install-linux-x86_64
+            odoo-panel-install-linux-x86_64.sha256
+            deploy/install.sh

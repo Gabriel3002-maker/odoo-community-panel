@@ -71,11 +71,35 @@ export interface Build {
 
 export interface Backup {
   id: string;
-  kind: "manual" | "daily" | "pre_restore";
+  kind: "manual" | "daily" | "scheduled" | "pre_restore";
   status: "running" | "success" | "failed";
   size_kb: number;
   detail: string;
   created_at: string;
+  remote: string;
+  remote_status: "" | "uploading" | "done" | "failed";
+  remote_detail: string;
+}
+
+export interface Storage {
+  kind: string;
+  folder: string;
+}
+
+export interface IdleSetting {
+  /** Hours without use before it is switched off; 0 is never. */
+  hours: number;
+  choices: number[];
+  /** Only development and staging, and only when the server can see who uses them. */
+  applies: boolean;
+}
+
+export interface BackupSchedule {
+  /** Hours between automatic backups; 0 is off. */
+  hours: number;
+  choices: number[];
+  /** Only production has automatic backups. */
+  applies: boolean;
 }
 
 export interface Usage {
@@ -179,6 +203,23 @@ export const api = {
   deleteBackup: (id: string, backupId: string) => json(`/instances/${id}/backups/${backupId}`, { method: "DELETE" }),
   restoreBackup: (id: string, backupId: string, target_id: string) =>
     post(`/instances/${id}/backups/${backupId}/restore`, { target_id }),
+  uploadBackup: (id: string, backupId: string) => post(`/instances/${id}/backups/${backupId}/upload`),
+  downloadBackup: async (id: string, backupId: string, maximum = false) => {
+    const path = `/instances/${id}/backups/${backupId}/download`;
+    const { ticket } = await post<{ ticket: string }>(path);
+    // The browser saves it itself (the server sends it as an attachment), however big it is.
+    window.location.assign(`/api${path}?ticket=${ticket}${maximum ? "&compresion=maxima" : ""}`);
+  },
+  idleStop: (id: string) => json<IdleSetting>(`/instances/${id}/idle-stop`),
+  setIdleStop: (id: string, hours: number) =>
+    json<{ hours: number }>(`/instances/${id}/idle-stop`, { method: "PUT", body: JSON.stringify({ hours }) }),
+  backupSchedule: (id: string) => json<BackupSchedule>(`/instances/${id}/backup-schedule`),
+  setBackupSchedule: (id: string, hours: number) =>
+    json<{ hours: number }>(`/instances/${id}/backup-schedule`, { method: "PUT", body: JSON.stringify({ hours }) }),
+  storage: (projectId: string) => json<Storage | null>(`/projects/${projectId}/storage`),
+  saveStorage: (projectId: string, config: string, folder: string) =>
+    json<Storage>(`/projects/${projectId}/storage`, { method: "PUT", body: JSON.stringify({ config, folder }) }),
+  deleteStorage: (projectId: string) => json(`/projects/${projectId}/storage`, { method: "DELETE" }),
   stats: (id: string) => json<Stats>(`/instances/${id}/stats`),
   shellTicket: (id: string) => post<{ ticket: string }>(`/instances/${id}/shell`),
   files: (id: string) => json<string[]>(`/instances/${id}/files`),

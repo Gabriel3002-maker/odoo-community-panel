@@ -51,6 +51,7 @@ const SYSTEM: Record<string, [string, IconName]> = {
   modules: ["Instalación de módulos", "box"],
   provision: ["Creación del entorno", "plus"],
   refresh: ["Copia desde producción", "backups"],
+  idle_stop: ["Apagado por inactividad", "history"],
 };
 
 function systemTitle(d: Deployment) {
@@ -59,7 +60,7 @@ function systemTitle(d: Deployment) {
 }
 
 // Rebuilding would not repeat these.
-const NO_REBUILD = ["database", "backup", "restore", "editor", "upgrade", "commit"];
+const NO_REBUILD = ["database", "backup", "restore", "editor", "upgrade", "commit", "idle_stop"];
 
 /** The one line that says why it failed, so the log rarely has to be opened. */
 function reason(e: Entry) {

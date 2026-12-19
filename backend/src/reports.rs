@@ -32,7 +32,10 @@ pub async fn save(db: &DatabaseConnection, job_id: Uuid, instance_id: Uuid, text
 fn error_blocks(log: &str) -> Vec<String> {
     let lines: Vec<&str> = log.lines().collect();
     let is_start = |l: &str| {
-        is_error_line(l) || ["fatal:", "DB_", "NO_", "MANIFEST_ERROR", "TIMEOUT:"].iter().any(|p| l.starts_with(p))
+        is_error_line(l)
+            || ["fatal:", "DB_", "NO_", "MANIFEST_ERROR", "TIMEOUT:"]
+                .iter()
+                .any(|p| l.starts_with(p))
     };
     let mut blocks = Vec::new();
     let mut i = 0;
@@ -60,7 +63,10 @@ fn render(title: &str, summary: &str, excerpt: &str, log: &str) -> String {
     if blocks.is_empty() && !excerpt.is_empty() {
         blocks.push(excerpt.to_string());
     }
-    out.push_str(&format!("\n================ ERRORES ({}) ================\n", blocks.len()));
+    out.push_str(&format!(
+        "\n================ ERRORES ({}) ================\n",
+        blocks.len()
+    ));
     for (n, b) in blocks.iter().enumerate() {
         out.push_str(&format!("\n--- error {} ---\n{b}\n", n + 1));
     }
@@ -95,7 +101,12 @@ pub async fn report(
         .await?
     {
         let title = head("BUILD", &b.status, &b.trigger, &b.commit_sha, b.created_at);
-        return Ok(render(&title, &b.summary, &b.excerpt, full.as_deref().unwrap_or(&b.log)));
+        return Ok(render(
+            &title,
+            &b.summary,
+            &b.excerpt,
+            full.as_deref().unwrap_or(&b.log),
+        ));
     }
     let d = deployment::Entity::find_by_id(job_id)
         .filter(deployment::Column::InstanceId.eq(env.id))

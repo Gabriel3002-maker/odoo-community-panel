@@ -25,10 +25,22 @@ pub struct Usage {
 }
 
 fn usage(s: &Stats) -> Usage {
-    let cpu_delta = s.cpu_stats.cpu_usage.total_usage.saturating_sub(s.precpu_stats.cpu_usage.total_usage) as f64;
-    let system = s.cpu_stats.system_cpu_usage.unwrap_or(0).saturating_sub(s.precpu_stats.system_cpu_usage.unwrap_or(0));
+    let cpu_delta = s
+        .cpu_stats
+        .cpu_usage
+        .total_usage
+        .saturating_sub(s.precpu_stats.cpu_usage.total_usage) as f64;
+    let system = s
+        .cpu_stats
+        .system_cpu_usage
+        .unwrap_or(0)
+        .saturating_sub(s.precpu_stats.system_cpu_usage.unwrap_or(0));
     let cpus = s.cpu_stats.online_cpus.unwrap_or(1) as f64;
-    let cpu = if system > 0 { cpu_delta / system as f64 * cpus * 100.0 } else { 0.0 };
+    let cpu = if system > 0 {
+        cpu_delta / system as f64 * cpus * 100.0
+    } else {
+        0.0
+    };
     // File cache is reclaimable, so it does not count as used (same as `docker stats`).
     let cache = match s.memory_stats.stats {
         Some(MemoryStatsStats::V1(v)) => v.total_inactive_file,
@@ -46,7 +58,10 @@ fn usage(s: &Stats) -> Usage {
 impl Orchestrator {
     /// Usage of one container; `None` when it is not running.
     async fn usage_of(&self, container: &str) -> Option<Usage> {
-        let options = StatsOptions { stream: false, one_shot: false };
+        let options = StatsOptions {
+            stream: false,
+            one_shot: false,
+        };
         let stats = self.docker.stats(container, Some(options)).next().await?.ok()?;
         stats.memory_stats.usage?;
         Some(usage(&stats))
@@ -84,7 +99,8 @@ impl Orchestrator {
         let mut out = Vec::new();
         let mut err = Vec::new();
         let run = async {
-            if let StartExecResults::Attached { mut output, mut input } = self.docker.start_exec(&exec.id, None).await? {
+            if let StartExecResults::Attached { mut output, mut input } = self.docker.start_exec(&exec.id, None).await?
+            {
                 if let Some(data) = stdin {
                     input.write_all(data).await?;
                     input.flush().await?;
@@ -146,15 +162,22 @@ impl Orchestrator {
         };
         let exec = self.docker.create_exec(&odoo_name(name), options).await?;
         match self.docker.start_exec(&exec.id, None).await? {
-            StartExecResults::Attached { output, input } => Ok(Shell { exec_id: exec.id, output, input }),
+            StartExecResults::Attached { output, input } => Ok(Shell {
+                exec_id: exec.id,
+                output,
+                input,
+            }),
             StartExecResults::Detached => Err(Error::IOError {
-                err: std::io::Error::new(std::io::ErrorKind::Other, "la terminal no se pudo conectar"),
+                err: std::io::Error::other("la terminal no se pudo conectar"),
             }),
         }
     }
 
     pub async fn resize_shell(&self, exec_id: &str, cols: u16, rows: u16) {
-        let size = bollard::exec::ResizeExecOptions { width: cols, height: rows };
+        let size = bollard::exec::ResizeExecOptions {
+            width: cols,
+            height: rows,
+        };
         self.docker.resize_exec(exec_id, size).await.ok();
     }
 }

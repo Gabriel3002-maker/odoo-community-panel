@@ -17,9 +17,7 @@ use axum::{
     Json,
 };
 use futures_util::future::join_all;
-use sea_orm::{
-    ActiveModelTrait, ColumnTrait, EntityTrait, ModelTrait, QueryFilter, QueryOrder, QuerySelect, Set,
-};
+use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, ModelTrait, QueryFilter, QueryOrder, QuerySelect, Set};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, time::Duration};
@@ -64,24 +62,44 @@ pub async fn create_project(
 ) -> Result<Json<Value>, AppError> {
     let name = req.name.trim().to_lowercase();
     if !valid_name(&name) {
-        return Err(AppError::BadRequest("name: 3-32 caracteres, solo a-z, 0-9 y '-'".into()));
+        return Err(AppError::BadRequest(
+            "name: 3-32 caracteres, solo a-z, 0-9 y '-'".into(),
+        ));
     }
     let version = req.odoo_version.unwrap_or_else(|| "17.0".into());
     if !["16.0", "17.0", "18.0", "19.0"].contains(&version.as_str()) {
-        return Err(AppError::BadRequest("odoo_version soportada: 16.0, 17.0, 18.0, 19.0".into()));
+        return Err(AppError::BadRequest(
+            "odoo_version soportada: 16.0, 17.0, 18.0, 19.0".into(),
+        ));
     }
-    let branch = req.branch.map(|b| b.trim().to_string()).filter(|b| !b.is_empty()).unwrap_or_else(|| "main".into());
+    let branch = req
+        .branch
+        .map(|b| b.trim().to_string())
+        .filter(|b| !b.is_empty())
+        .unwrap_or_else(|| "main".into());
     if !valid_branch(&branch) {
         return Err(AppError::BadRequest("branch invalida".into()));
     }
-    let taken = project::Entity::find().filter(project::Column::Name.eq(&name)).one(&s.db).await?.is_some()
-        || instance::Entity::find().filter(instance::Column::Name.eq(&name)).one(&s.db).await?.is_some();
+    let taken = project::Entity::find()
+        .filter(project::Column::Name.eq(&name))
+        .one(&s.db)
+        .await?
+        .is_some()
+        || instance::Entity::find()
+            .filter(instance::Column::Name.eq(&name))
+            .one(&s.db)
+            .await?
+            .is_some();
     if taken {
         return Err(AppError::Conflict("ya existe un proyecto con ese nombre".into()));
     }
 
     let database = match (req.admin_email, req.admin_login_password) {
-        (Some(email), Some(password)) => Some(NewDatabase { email: email.trim().to_string(), password, lang: None }),
+        (Some(email), Some(password)) => Some(NewDatabase {
+            email: email.trim().to_string(),
+            password,
+            lang: None,
+        }),
         _ => None,
     };
     if let Some(d) = &database {
@@ -92,7 +110,13 @@ pub async fn create_project(
     let env_id = Uuid::new_v4();
     let url = s
         .orchestrator
-        .create_instance(&name, &version, &db_password, &admin_password, &panel_secret(&s, env_id))
+        .create_instance(
+            &name,
+            &version,
+            &db_password,
+            &admin_password,
+            &panel_secret(&s, env_id),
+        )
         .await
         .map_err(|e| {
             let (o, n) = (s.orchestrator.clone(), name.clone());
@@ -133,19 +157,21 @@ pub async fn create_project(
         start_database_job(&s, env.clone(), d).await?;
     }
 
-    Ok(Json(json!({ "project": proj, "environment": env, "admin_password": admin_password })))
+    Ok(Json(
+        json!({ "project": proj, "environment": env, "admin_password": admin_password }),
+    ))
 }
 
-pub async fn list_projects(
-    State(s): State<AppState>,
-    AuthUser(user): AuthUser,
-) -> Result<Json<Vec<Value>>, AppError> {
+pub async fn list_projects(State(s): State<AppState>, AuthUser(user): AuthUser) -> Result<Json<Vec<Value>>, AppError> {
     let projects = project::Entity::find()
         .filter(project::Column::UserId.eq(user))
         .order_by_asc(project::Column::CreatedAt)
         .all(&s.db)
         .await?;
-    let envs = instance::Entity::find().filter(instance::Column::UserId.eq(user)).all(&s.db).await?;
+    let envs = instance::Entity::find()
+        .filter(instance::Column::UserId.eq(user))
+        .all(&s.db)
+        .await?;
     Ok(Json(
         projects
             .iter()
@@ -215,7 +241,11 @@ pub async fn delete_project(
     for e in envs {
         remove_environment(&s, e).await?;
     }
-    repo::Entity::delete_many().filter(repo::Column::ProjectId.eq(id)).exec(&s.db).await?;
+    repo::Entity::delete_many()
+        .filter(repo::Column::ProjectId.eq(id))
+        .exec(&s.db)
+        .await?;
+    crate::offsite::forget_project(&s, id).await?;
     proj.delete(&s.db).await?;
     Ok(Json(json!({ "deleted": true })))
 }
@@ -249,13 +279,26 @@ pub async fn list_branches(
     }
     let mut found: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for r in &repos {
-        let heads = github::branches(&r.repo_url, r.token.as_deref()).await.map_err(AppError::BadRequest)?;
-        let short = r.repo_url.trim_end_matches(".git").rsplit('/').next().unwrap_or_default().to_string();
+        let heads = github::branches(&r.repo_url, r.token.as_deref())
+            .await
+            .map_err(AppError::BadRequest)?;
+        let short = r
+            .repo_url
+            .trim_end_matches(".git")
+            .rsplit('/')
+            .next()
+            .unwrap_or_default()
+            .to_string();
         for name in heads.into_keys().filter(|n| valid_branch(n)) {
             found.entry(name).or_default().push(short.clone());
         }
     }
-    Ok(Json(found.into_iter().map(|(name, repos)| json!({ "name": name, "repos": repos })).collect()))
+    Ok(Json(
+        found
+            .into_iter()
+            .map(|(name, repos)| json!({ "name": name, "repos": repos }))
+            .collect(),
+    ))
 }
 
 /// A new development branch gets its own database with the repo modules installed, once the code
@@ -271,10 +314,16 @@ async fn development_database(st: AppState, mut env: instance::Model, deploy_id:
             }
         }
     }
-    let Ok(Some(owner)) = user::Entity::find_by_id(env.user_id).one(&st.db).await else { return };
+    let Ok(Some(owner)) = user::Entity::find_by_id(env.user_id).one(&st.db).await else {
+        return;
+    };
     env.status = "running".into();
     let name = env.name.clone();
-    let request = NewDatabase { email: owner.email, password: random_secret(), lang: None };
+    let request = NewDatabase {
+        email: owner.email,
+        password: random_secret(),
+        lang: None,
+    };
     if let Err(e) = start_database_job(&st, env, request).await {
         log::warn!("entorno {name}: no se pudo crear la base de datos: {e:?}");
     }
@@ -297,8 +346,16 @@ async fn free_env_name(s: &AppState, project: &str, branch: &str) -> Result<Stri
     let mut name: String = format!("{project}-{slug}").chars().take(32).collect();
     name = name.trim_end_matches('-').to_string();
     for _ in 0..5 {
-        let taken = instance::Entity::find().filter(instance::Column::Name.eq(&name)).one(&s.db).await?.is_some()
-            || project::Entity::find().filter(project::Column::Name.eq(&name)).one(&s.db).await?.is_some();
+        let taken = instance::Entity::find()
+            .filter(instance::Column::Name.eq(&name))
+            .one(&s.db)
+            .await?
+            .is_some()
+            || project::Entity::find()
+                .filter(project::Column::Name.eq(&name))
+                .one(&s.db)
+                .await?
+                .is_some();
         if !taken && valid_name(&name) {
             return Ok(name);
         }
@@ -306,7 +363,9 @@ async fn free_env_name(s: &AppState, project: &str, branch: &str) -> Result<Stri
         let base: String = format!("{project}-{slug}").chars().take(27).collect();
         name = format!("{}-{suffix}", base.trim_end_matches('-'));
     }
-    Err(AppError::Conflict("no se pudo generar un nombre libre para el entorno".into()))
+    Err(AppError::Conflict(
+        "no se pudo generar un nombre libre para el entorno".into(),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -352,7 +411,7 @@ pub async fn create_environment(
         project_id: Set(proj.id),
         stage: Set(req.stage),
         branch: Set(branch),
-        url: Set(format!("http://{name}.{}", s.config.base_domain)),
+        url: Set(s.config.environment_url(&name)),
         name: Set(name),
         odoo_version: Set(proj.odoo_version.clone()),
         status: Set("provisioning".into()),
@@ -373,7 +432,10 @@ fn copied_dbs(log: &str) -> Vec<String> {
         .find_map(|l| l.strip_prefix("COPY_OK "))
         .map(|rest| {
             rest.split_whitespace()
-                .filter(|d| d.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-')))
+                .filter(|d| {
+                    d.chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
+                })
                 .map(String::from)
                 .collect()
         })
@@ -402,7 +464,11 @@ async fn close_job(st: &AppState, job: Option<Uuid>, instance_id: Uuid, ok: bool
     let Some(id) = job else { return };
     crate::reports::save(&st.db, id, instance_id, &log).await;
     let n = log.chars().count();
-    let log = if n > 8000 { log.chars().skip(n - 8000).collect() } else { log };
+    let log = if n > 8000 {
+        log.chars().skip(n - 8000).collect()
+    } else {
+        log
+    };
     let done = deployment::ActiveModel {
         id: Set(id),
         status: Set(if ok { "success" } else { "failed" }.into()),
@@ -416,7 +482,11 @@ async fn close_job(st: &AppState, job: Option<Uuid>, instance_id: Uuid, ok: bool
 }
 
 async fn set_env_status(st: &AppState, id: Uuid, status: &str) {
-    let m = instance::ActiveModel { id: Set(id), status: Set(status.into()), ..Default::default() };
+    let m = instance::ActiveModel {
+        id: Set(id),
+        status: Set(status.into()),
+        ..Default::default()
+    };
     if let Err(e) = m.update(&st.db).await {
         log::error!("entorno {id}: {e}");
     }
@@ -512,10 +582,15 @@ pub async fn refresh_environment(
 ) -> Result<Json<Value>, AppError> {
     let env = owned(&s, user, id).await?;
     if env.stage != "staging" {
-        return Err(AppError::BadRequest("solo un entorno de staging se puede refrescar desde produccion".into()));
+        return Err(AppError::BadRequest(
+            "solo un entorno de staging se puede refrescar desde produccion".into(),
+        ));
     }
     if env.status != "running" {
-        return Err(AppError::Conflict(format!("el entorno esta en estado '{}'", env.status)));
+        return Err(AppError::Conflict(format!(
+            "el entorno esta en estado '{}'",
+            env.status
+        )));
     }
     ensure_idle(&s, &env).await?;
     let src = instance::Entity::find()

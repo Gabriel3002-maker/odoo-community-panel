@@ -1,0 +1,11 @@
+[package]
+name = "odoo-panel-install"
+version = "0.1.0"
+edition = "2021"
+description = "Installs the panel on a server with one command"
+
+[lints]
+workspace = true
+
+# Standard library only, so it builds into one small static binary.
+[dependencies]

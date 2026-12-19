@@ -1,0 +1,3 @@
+# El codigo ya usaba lineas de hasta 120 columnas; con el ancho por defecto (100) se
+# reescribirian cientos de lineas sin ganar legibilidad.
+max_width = 120

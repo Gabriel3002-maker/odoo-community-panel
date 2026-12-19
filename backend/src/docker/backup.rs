@@ -117,7 +117,15 @@ impl Orchestrator {
         self.run_helper(
             &format!("odoo-{name}-backup-{short}"),
             &self.config.postgres_image.clone(),
-            [vec![format!("HOST={}", db_name(name)), format!("PGPASSWORD={db_password}"), format!("DIR={dir}")], extra].concat(),
+            [
+                vec![
+                    format!("HOST={}", db_name(name)),
+                    format!("PGPASSWORD={db_password}"),
+                    format!("DIR={dir}"),
+                ],
+                extra,
+            ]
+            .concat(),
             &format!("{WAIT_PG}{script}"),
             mounts,
             Duration::from_secs(3600),
@@ -133,8 +141,19 @@ impl Orchestrator {
         env_id: Uuid,
         id: Uuid,
     ) -> Result<(i64, String), bollard::errors::Error> {
-        let mounts = vec![format!("{}-data:/data:ro", odoo_name(name)), format!("{VOLUME}:/backups")];
-        self.backup_helper(name, db_password, format!("/backups/{env_id}/{id}"), BACKUP, vec![], mounts).await
+        let mounts = vec![
+            format!("{}-data:/data:ro", odoo_name(name)),
+            format!("{VOLUME}:/backups"),
+        ];
+        self.backup_helper(
+            name,
+            db_password,
+            format!("/backups/{env_id}/{id}"),
+            BACKUP,
+            vec![],
+            mounts,
+        )
+        .await
     }
 
     /// Names of repo modules that environment `name` could not load if it got `source`'s data.
@@ -160,10 +179,14 @@ impl Orchestrator {
             .await?;
         if code != 0 {
             return Err(bollard::errors::Error::IOError {
-                err: std::io::Error::new(std::io::ErrorKind::Other, format!("no se pudo revisar el codigo: {out}")),
+                err: std::io::Error::other(format!("no se pudo revisar el codigo: {out}")),
             });
         }
-        Ok(out.lines().filter_map(|l| l.strip_prefix("BLOCKED ")).map(String::from).collect())
+        Ok(out
+            .lines()
+            .filter_map(|l| l.strip_prefix("BLOCKED "))
+            .map(String::from)
+            .collect())
     }
 
     /// Replaces the data of environment `name` with a backup. Its Odoo must be stopped.
@@ -175,9 +198,20 @@ impl Orchestrator {
         id: Uuid,
         blocked: &[String],
     ) -> Result<(i64, String), bollard::errors::Error> {
-        let mounts = vec![format!("{}-data:/data", odoo_name(name)), format!("{VOLUME}:/backups:ro")];
+        let mounts = vec![
+            format!("{}-data:/data", odoo_name(name)),
+            format!("{VOLUME}:/backups:ro"),
+        ];
         let env = vec![format!("BLOCKED={}", blocked.join("\n"))];
-        self.backup_helper(name, db_password, format!("/backups/{source_env}/{id}"), RESTORE, env, mounts).await
+        self.backup_helper(
+            name,
+            db_password,
+            format!("/backups/{source_env}/{id}"),
+            RESTORE,
+            env,
+            mounts,
+        )
+        .await
     }
 
     /// Deletes the files of one backup, or of every backup of the environment.

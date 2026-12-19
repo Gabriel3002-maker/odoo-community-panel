@@ -12,6 +12,7 @@ pub enum AppError {
     BadRequest(String),
     Conflict(String),
     Internal(String),
+    TooManyRequests(String),
 }
 
 impl IntoResponse for AppError {
@@ -21,6 +22,7 @@ impl IntoResponse for AppError {
             AppError::NotFound => (StatusCode::NOT_FOUND, "not found".to_string()),
             AppError::BadRequest(m) => (StatusCode::BAD_REQUEST, m),
             AppError::Conflict(m) => (StatusCode::CONFLICT, m),
+            AppError::TooManyRequests(m) => (StatusCode::TOO_MANY_REQUESTS, m),
             AppError::Internal(m) => {
                 log::error!("internal error: {m}");
                 (StatusCode::INTERNAL_SERVER_ERROR, "internal error".to_string())

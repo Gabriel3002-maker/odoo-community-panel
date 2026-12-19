@@ -1,10 +1,18 @@
 [workspace]
-members = ["backend"]
+members = ["backend", "installer"]
+
+# Todo el proyecto es Rust seguro: el compilador rechaza cualquier `unsafe`, y no se puede
+# levantar con #[allow] en un archivo suelto.
+[workspace.lints.rust]
+unsafe_code = "forbid"
 
 [package]
 name = "sis"
 version = "0.1.0"
 edition = "2021"
+
+[lints]
+workspace = true
 
 [[bin]]
 path = "src/hello_word.rs"

@@ -1,9 +1,12 @@
+pub mod backup;
+pub mod backup_schedule;
 pub mod build;
 pub mod deployment;
+pub mod full_log;
+pub mod idle_setting;
 pub mod instance;
 pub mod project;
 pub mod repo;
-pub mod full_log;
-pub mod backup;
+pub mod storage;
 pub mod user;
 pub mod watch;

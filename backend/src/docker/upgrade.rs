@@ -137,7 +137,10 @@ impl Orchestrator {
         let result = async {
             self.docker
                 .create_container(
-                    Some(CreateContainerOptions { name: pg.as_str(), platform: None }),
+                    Some(CreateContainerOptions {
+                        name: pg.as_str(),
+                        platform: None,
+                    }),
                     ContainerConfig {
                         image: Some(self.config.postgres_image.clone()),
                         env: Some(vec![
@@ -153,7 +156,9 @@ impl Orchestrator {
                     },
                 )
                 .await?;
-            self.docker.start_container(&pg, None::<StartContainerOptions<String>>).await?;
+            self.docker
+                .start_container(&pg, None::<StartContainerOptions<String>>)
+                .await?;
 
             let (code, out) = self
                 .run_helper(
@@ -180,7 +185,11 @@ impl Orchestrator {
                 .run_helper(
                     &format!("odoo-{name}-upg-run-{short}"),
                     &format!("odoo:{version}"),
-                    vec![format!("HOST={pg}"), format!("PASSWORD={pw}"), format!("VERSION={version}")],
+                    vec![
+                        format!("HOST={pg}"),
+                        format!("PASSWORD={pw}"),
+                        format!("VERSION={version}"),
+                    ],
                     MIGRATE_SCRIPT,
                     vec![
                         format!("{data}:/var/lib/odoo"),
@@ -196,7 +205,11 @@ impl Orchestrator {
         }
         .await;
 
-        let remove = RemoveContainerOptions { force: true, v: true, ..Default::default() };
+        let remove = RemoveContainerOptions {
+            force: true,
+            v: true,
+            ..Default::default()
+        };
         self.docker.remove_container(&pg, Some(remove)).await.ok();
         self.remove_volume(&data).await;
         result

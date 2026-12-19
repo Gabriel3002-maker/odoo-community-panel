@@ -5,20 +5,24 @@ use crate::{
     models::{build, deployment, full_log, instance, watch},
     AppState,
 };
-use hmac::{Hmac, Mac};
-use sha2::Sha256;
 use axum::{
     extract::{Path, Query, State},
     Json,
 };
+use hmac::{Hmac, Mac};
 use rand::{distributions::Alphanumeric, Rng};
 use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, ModelTrait, QueryFilter, Set};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use sha2::Sha256;
 use uuid::Uuid;
 
 pub fn random_secret() -> String {
-    rand::thread_rng().sample_iter(&Alphanumeric).take(24).map(char::from).collect()
+    rand::thread_rng()
+        .sample_iter(&Alphanumeric)
+        .take(24)
+        .map(char::from)
+        .collect()
 }
 
 /// Per-environment key that signs CONNECT links; derived, so nothing extra is stored.
@@ -45,7 +49,9 @@ impl NewDatabase {
             return Err(AppError::BadRequest("email de administrador no valido".into()));
         }
         if self.password.len() < 8 {
-            return Err(AppError::BadRequest("la contrasena debe tener al menos 8 caracteres".into()));
+            return Err(AppError::BadRequest(
+                "la contrasena debe tener al menos 8 caracteres".into(),
+            ));
         }
         if !["es_ES", "es_EC", "en_US"].contains(&self.lang()) {
             return Err(AppError::BadRequest("idioma soportado: es_ES, es_EC, en_US".into()));
@@ -59,11 +65,7 @@ impl NewDatabase {
 }
 
 /// Creates the environment's database in the background; progress is a deployment entry.
-pub(crate) async fn start_database_job(
-    s: &AppState,
-    env: instance::Model,
-    req: NewDatabase,
-) -> Result<(), AppError> {
+pub(crate) async fn start_database_job(s: &AppState, env: instance::Model, req: NewDatabase) -> Result<(), AppError> {
     ensure_idle(s, &env).await?;
     let job = open_job(s, &env, "database").await?;
     let dirs = repo_dirs(s, &env).await?;
@@ -71,7 +73,14 @@ pub(crate) async fn start_database_job(
     tokio::spawn(async move {
         let o = &s.orchestrator;
         let result = o
-            .create_database(&env.name, &env.odoo_version, &env.db_password, &req.email, &req.password, req.lang())
+            .create_database(
+                &env.name,
+                &env.odoo_version,
+                &env.db_password,
+                &req.email,
+                &req.password,
+                req.lang(),
+            )
             .await;
         let (mut ok, mut log) = match result {
             Ok((code, out)) => (code == 0, out),
@@ -79,12 +88,30 @@ pub(crate) async fn start_database_job(
         };
         if ok {
             let secret = panel_secret(&s, env.id);
-            if let Err(e) = o
-                .ensure_connect(&env.name, &env.odoo_version, &env.db_password, &env.admin_password, &secret)
+            match o
+                .ensure_connect(
+                    &env.name,
+                    &env.odoo_version,
+                    &env.db_password,
+                    &env.admin_password,
+                    &secret,
+                )
                 .await
             {
-                ok = false;
-                log.push_str(&format!("\nno se pudo activar CONNECT: {e}"));
+                // Recreated, so it starts now and sees the finished database.
+                Ok(true) => {}
+                // Anyone who opened the address while the database was being made left Odoo
+                // holding it empty (error 500 until a restart), so it always restarts.
+                Ok(false) => {
+                    if let Err(e) = o.restart_odoo(&env.name).await {
+                        ok = false;
+                        log.push_str(&format!("\nno se pudo reiniciar Odoo: {e}"));
+                    }
+                }
+                Err(e) => {
+                    ok = false;
+                    log.push_str(&format!("\nno se pudo activar CONNECT: {e}"));
+                }
             }
         }
         // The database stays even if a repo module fails to install.
@@ -131,7 +158,11 @@ async fn close_job(s: &AppState, id: Uuid, instance_id: Uuid, ok: bool, log: Str
 
 async fn repo_dirs(s: &AppState, env: &instance::Model) -> Result<Vec<String>, AppError> {
     let repos = repos_of(s, env.project_id).await?;
-    Ok(repos.iter().filter_map(|r| parse_repo(&r.repo_url).ok()).map(|(_, dir)| dir).collect())
+    Ok(repos
+        .iter()
+        .filter_map(|r| parse_repo(&r.repo_url).ok())
+        .map(|(_, dir)| dir)
+        .collect())
 }
 
 /// Installs the repo modules the databases do not have yet, with Odoo stopped meanwhile.
@@ -142,7 +173,10 @@ async fn install_modules(s: &AppState, env: &instance::Model, dirs: &[String], l
         log.push_str(&format!("error deteniendo Odoo: {e}"));
         return false;
     }
-    let mut ok = match o.upgrade_modules(&env.name, &env.odoo_version, &env.db_password, dirs, "install").await {
+    let mut ok = match o
+        .upgrade_modules(&env.name, &env.odoo_version, &env.db_password, dirs, "install")
+        .await
+    {
         Ok((code, out)) => {
             log.push_str(&out);
             code == 0
@@ -211,15 +245,25 @@ pub async fn connect(
     let secret = panel_secret(&s, env.id);
     let recreated = s
         .orchestrator
-        .ensure_connect(&env.name, &env.odoo_version, &env.db_password, &env.admin_password, &secret)
+        .ensure_connect(
+            &env.name,
+            &env.odoo_version,
+            &env.db_password,
+            &env.admin_password,
+            &secret,
+        )
         .await?;
     if recreated {
-        return Err(AppError::Conflict("activando el acceso directo; vuelve a pulsar CONNECT en unos segundos".into()));
+        return Err(AppError::Conflict(
+            "activando el acceso directo; vuelve a pulsar CONNECT en unos segundos".into(),
+        ));
     }
     let exp = chrono::Utc::now().timestamp() + 60;
     let nonce = Uuid::new_v4().simple().to_string();
     let sig = hex::encode(mac(secret.as_bytes(), &format!("{exp}.{nonce}")));
-    Ok(Json(json!({ "url": format!("{}/odoo_panel/connect?exp={exp}&nonce={nonce}&sig={sig}", env.url) })))
+    Ok(Json(
+        json!({ "url": format!("{}/odoo_panel/connect?exp={exp}&nonce={nonce}&sig={sig}", env.url) }),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -234,14 +278,19 @@ pub async fn set_mode(
     Json(req): Json<Mode>,
 ) -> Result<Json<Value>, AppError> {
     let env = owned(&s, user, id).await?;
-    let update = instance::ActiveModel { id: Set(env.id), quick_update: Set(req.quick_update), ..Default::default() };
+    let update = instance::ActiveModel {
+        id: Set(env.id),
+        quick_update: Set(req.quick_update),
+        ..Default::default()
+    };
     update.update(&s.db).await?;
     Ok(Json(json!({ "quick_update": req.quick_update })))
 }
 
 pub(crate) fn valid_name(n: &str) -> bool {
     (3..=32).contains(&n.len())
-        && n.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        && n.chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
         && !n.starts_with('-')
         && !n.ends_with('-')
 }
@@ -272,7 +321,10 @@ fn require_ready(inst: &instance::Model) -> Result<(), AppError> {
     if inst.status == "running" {
         Ok(())
     } else {
-        Err(AppError::Conflict(format!("el entorno esta en estado '{}'", inst.status)))
+        Err(AppError::Conflict(format!(
+            "el entorno esta en estado '{}'",
+            inst.status
+        )))
     }
 }
 
@@ -328,8 +380,15 @@ pub(crate) async fn remove_environment(s: &AppState, inst: instance::Model) -> R
         .exec(&s.db)
         .await?;
     crate::backups::forget(s, inst.id).await?;
-    full_log::Entity::delete_many().filter(full_log::Column::InstanceId.eq(inst.id)).exec(&s.db).await?;
-    watch::Entity::delete_many().filter(watch::Column::InstanceId.eq(inst.id)).exec(&s.db).await?;
+    crate::idle::forget(s, inst.id).await?;
+    full_log::Entity::delete_many()
+        .filter(full_log::Column::InstanceId.eq(inst.id))
+        .exec(&s.db)
+        .await?;
+    watch::Entity::delete_many()
+        .filter(watch::Column::InstanceId.eq(inst.id))
+        .exec(&s.db)
+        .await?;
     build::Entity::delete_many()
         .filter(build::Column::InstanceId.eq(inst.id))
         .exec(&s.db)

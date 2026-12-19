@@ -1,6 +1,9 @@
 use crate::{
     config::Config,
-    models::{backup, build, deployment, full_log, instance, project, repo, user, watch},
+    models::{
+        backup, backup_schedule, build, deployment, full_log, idle_setting, instance, project, repo, storage, user,
+        watch,
+    },
 };
 use sea_orm::{
     sea_query::{Condition, Expr},
@@ -33,8 +36,14 @@ BEGIN
 END $$;
 "#;
 
+/// Only connects: safe to use while the server is running.
+pub async fn connect(config: &Config) -> anyhow::Result<DatabaseConnection> {
+    Ok(Database::connect(&config.database_url).await?)
+}
+
+/// Creates the tables and closes what a restart interrupted. For the server's start only.
 pub async fn init(config: &Config) -> anyhow::Result<DatabaseConnection> {
-    let db = Database::connect(&config.database_url).await?;
+    let db = connect(config).await?;
 
     let backend = db.get_database_backend();
     let schema = Schema::new(backend);
@@ -48,6 +57,9 @@ pub async fn init(config: &Config) -> anyhow::Result<DatabaseConnection> {
         schema.create_table_from_entity(watch::Entity),
         schema.create_table_from_entity(full_log::Entity),
         schema.create_table_from_entity(backup::Entity),
+        schema.create_table_from_entity(storage::Entity),
+        schema.create_table_from_entity(backup_schedule::Entity),
+        schema.create_table_from_entity(idle_setting::Entity),
     ];
     for t in tables.iter_mut() {
         db.execute(backend.build(t.if_not_exists())).await?;
@@ -59,6 +71,9 @@ pub async fn init(config: &Config) -> anyhow::Result<DatabaseConnection> {
     // Columns added after a table first shipped (create-if-not-exists never alters).
     for sql in [
         "ALTER TABLE deployments ADD COLUMN IF NOT EXISTS repo_id uuid",
+        "ALTER TABLE backups ADD COLUMN IF NOT EXISTS remote text NOT NULL DEFAULT ''",
+        "ALTER TABLE backups ADD COLUMN IF NOT EXISTS remote_status text NOT NULL DEFAULT ''",
+        "ALTER TABLE backups ADD COLUMN IF NOT EXISTS remote_detail text NOT NULL DEFAULT ''",
         "ALTER TABLE builds ADD COLUMN IF NOT EXISTS repo_id uuid",
         "ALTER TABLE instances ADD COLUMN IF NOT EXISTS quick_update boolean NOT NULL DEFAULT false",
         "ALTER TABLE builds ADD COLUMN IF NOT EXISTS commit_message text",
@@ -83,13 +98,19 @@ pub async fn init(config: &Config) -> anyhow::Result<DatabaseConnection> {
     // A restart kills in-flight tasks; don't leave them running/queued/provisioning forever.
     deployment::Entity::update_many()
         .col_expr(deployment::Column::Status, Expr::value("failed"))
-        .col_expr(deployment::Column::Log, Expr::value("interrumpido por reinicio del servidor"))
+        .col_expr(
+            deployment::Column::Log,
+            Expr::value("interrumpido por reinicio del servidor"),
+        )
         .filter(deployment::Column::Status.eq("running"))
         .exec(&db)
         .await?;
     build::Entity::update_many()
         .col_expr(build::Column::Status, Expr::value("failed"))
-        .col_expr(build::Column::Summary, Expr::value("interrumpido por reinicio del servidor"))
+        .col_expr(
+            build::Column::Summary,
+            Expr::value("interrumpido por reinicio del servidor"),
+        )
         .filter(
             Condition::any()
                 .add(build::Column::Status.eq("running"))
@@ -104,6 +125,8 @@ pub async fn init(config: &Config) -> anyhow::Result<DatabaseConnection> {
         .await?;
 
     db.execute_unprepared("UPDATE backups SET status = 'failed', detail = 'interrumpido por un reinicio del panel' WHERE status = 'running'")
+        .await?;
+    db.execute_unprepared("UPDATE backups SET remote_status = 'failed', remote_detail = 'interrumpido por un reinicio del panel' WHERE remote_status = 'uploading'")
         .await?;
     Ok(db)
 }

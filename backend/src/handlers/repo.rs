@@ -1,8 +1,11 @@
-use super::{instances::{owned, random_secret}, projects::owned_project};
+use super::{
+    instances::{owned, random_secret},
+    projects::owned_project,
+};
 use crate::{
     auth::AuthUser,
     builds,
-    docker::addons_volume,
+    docker::{addons_volume, GitCheckout},
     error::AppError,
     models::{deployment, instance, repo},
     AppState,
@@ -14,9 +17,7 @@ use axum::{
     Json,
 };
 use hmac::{Hmac, Mac};
-use sea_orm::{
-    ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect, Set,
-};
+use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect, Set};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::Sha256;
@@ -34,7 +35,8 @@ pub(crate) fn parse_repo(url: &str) -> Result<(String, String), AppError> {
     let ok = |s: &str| {
         !s.is_empty()
             && !s.starts_with(['.', '-'])
-            && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
     };
     if parts.next().is_some() || !ok(owner) || !ok(repo) {
         return Err(bad());
@@ -46,7 +48,8 @@ pub(crate) fn valid_branch(b: &str) -> bool {
     (1..=100).contains(&b.len())
         && !b.starts_with('-')
         && !b.contains("..")
-        && b.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/'))
+        && b.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/'))
 }
 
 fn repo_json(s: &AppState, r: &repo::Model) -> Value {
@@ -231,7 +234,11 @@ pub(crate) async fn start_deploy(
     let (version, db_password) = (inst.odoo_version.clone(), inst.db_password.clone());
     let instance_id = inst.id;
     // A quick environment also gets new modules on push; production only ever updates on its own.
-    let mode = if trigger == "push" && inst.stage != "production" { "sync" } else { "upgrade" };
+    let mode = if trigger == "push" && inst.stage != "production" {
+        "sync"
+    } else {
+        "upgrade"
+    };
     tokio::spawn(async move {
         let volume = addons_volume(&name);
         // Code as it was before this deploy, to go back to if anything fails.
@@ -251,12 +258,22 @@ pub(crate) async fn start_deploy(
             if failure.is_some() {
                 break;
             }
-            let Ok((clone_url, dir)) = parse_repo(&r.repo_url) else { continue };
+            let Ok((clone_url, dir)) = parse_repo(&r.repo_url) else {
+                continue;
+            };
             log.push_str(&format!("== {dir} @ {env_branch} ==\n"));
             // The environment's branch, or the repo's default branch if the repo has no such branch.
             match st
                 .orchestrator
-                .run_git_deploy(&volume, &name, &clone_url, &env_branch, Some(&r.branch), &dir, r.token.as_deref())
+                .run_git_deploy(&GitCheckout {
+                    volume: &volume,
+                    name: &name,
+                    repo_url: &clone_url,
+                    branch: &env_branch,
+                    fallback: Some(&r.branch),
+                    dir: &dir,
+                    token: r.token.as_deref(),
+                })
                 .await
             {
                 Ok((0, out)) => {
@@ -280,7 +297,11 @@ pub(crate) async fn start_deploy(
         if failure.is_none() {
             log.push_str("== actualizando modulos instalados ==\n");
             match st.orchestrator.stop_odoo(&name).await {
-                Ok(()) => match st.orchestrator.upgrade_modules(&name, &version, &db_password, &dirs, mode).await {
+                Ok(()) => match st
+                    .orchestrator
+                    .upgrade_modules(&name, &version, &db_password, &dirs, mode)
+                    .await
+                {
                     Ok((code, out)) => {
                         log.push_str(&out);
                         if code != 0 {
@@ -387,16 +408,22 @@ pub async fn github_webhook(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Json<Value>, AppError> {
-    let target = repo::Entity::find_by_id(repo_id).one(&s.db).await?.ok_or(AppError::NotFound)?;
+    let target = repo::Entity::find_by_id(repo_id)
+        .one(&s.db)
+        .await?
+        .ok_or(AppError::NotFound)?;
     if !valid_signature(&target.webhook_secret, &headers, &body) {
         return Err(AppError::Unauthorized);
     }
-    let event = headers.get("x-github-event").and_then(|v| v.to_str().ok()).unwrap_or("");
+    let event = headers
+        .get("x-github-event")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
     match event {
         "ping" => Ok(Json(json!({ "ok": true, "event": "ping" }))),
         "push" => {
-            let payload: Value = serde_json::from_slice(&body)
-                .map_err(|_| AppError::BadRequest("payload invalido".into()))?;
+            let payload: Value =
+                serde_json::from_slice(&body).map_err(|_| AppError::BadRequest("payload invalido".into()))?;
             let Some(branch) = payload["ref"].as_str().and_then(|r| r.strip_prefix("refs/heads/")) else {
                 return Ok(Json(json!({ "ignored": "no es una rama" })));
             };

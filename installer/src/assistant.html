@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Instalar Odoo Community Panel</title>
+<style>
+  :root { color-scheme: light dark; --bg: #f5f6f8; --card: #fff; --text: #1d2330; --muted: #667085; --line: #dfe3ea; --accent: #714b67; --bad: #b42318; --warn: #a15c07; --ok: #067647; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #12151c; --card: #1b2029; --text: #e8ebf1; --muted: #98a2b3; --line: #2c3340; --accent: #b98aae; --bad: #f97066; --warn: #fdb022; --ok: #47cd89; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 system-ui, sans-serif; }
+  main { max-width: 680px; margin: 0 auto; padding: 28px 16px 60px; }
+  h1 { font-size: 24px; margin: 0 0 4px; letter-spacing: -0.02em; }
+  h2 { font-size: 16px; margin: 0 0 12px; }
+  .muted { color: var(--muted); }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 18px 20px; margin: 16px 0; }
+  label { display: block; font-weight: 500; margin: 12px 0 4px; }
+  .hint.warn { color: var(--warn); }
+  input[type=text], input[type=email], input[type=password], select { width: 100%; padding: 9px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--text); font: inherit; }
+  input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .check { display: flex; gap: 8px; align-items: center; font-weight: 500; margin-top: 14px; }
+  .hint { color: var(--muted); font-size: 13px; margin: 3px 0 0; }
+  button { padding: 9px 18px; border: 1px solid transparent; border-radius: 8px; background: var(--accent); color: #fff; font: inherit; font-weight: 600; cursor: pointer; }
+  button.secondary { background: var(--card); color: var(--text); border-color: var(--line); }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  .row { display: flex; gap: 10px; margin-top: 18px; flex-wrap: wrap; }
+  ul { margin: 6px 0; padding-left: 20px; }
+  li.bad { color: var(--bad); white-space: pre-wrap; }
+  li.warn { color: var(--warn); }
+  li.plan { color: var(--text); }
+  pre { background: #0f131a; color: #d6dbe6; padding: 12px; border-radius: 8px; max-height: 360px; overflow: auto; font-size: 12.5px; white-space: pre-wrap; word-break: break-word; margin: 8px 0 0; }
+  .done { border-color: var(--ok); }
+  .failed { border-color: var(--bad); }
+  details summary { cursor: pointer; font-weight: 500; margin-top: 14px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Instalar Odoo Community Panel</h1>
+  <p class="muted">Configura, revisa el servidor y pulsa instalar. Esta pagina se cierra sola al terminar.</p>
+
+  <div class="card" id="info"><span class="muted">Mirando el servidor...</span></div>
+
+  <form class="card" id="f" autocomplete="off">
+    <h2>Configuracion</h2>
+    <label for="dominio">Tu dominio</label>
+    <input type="text" id="dominio" name="dominio" placeholder="midominio.com" autocapitalize="none" required>
+    <p class="hint" id="names">El panel quedara en panel.<i>tudominio</i> y cada entorno de Odoo en nombre.odoo.<i>tudominio</i>.</p>
+
+    <label for="email">Correo del administrador</label>
+    <input type="email" id="email" name="email" placeholder="tu@correo.com" required>
+    <p class="hint">Es tu usuario para entrar al panel. La contrasena se genera y se muestra en la terminal del servidor.</p>
+
+    <label class="check"><input type="checkbox" name="https" checked> Usar HTTPS</label>
+    <p class="hint">Desmarcalo solo para pruebas: sin HTTPS las contrasenas viajan sin cifrar.</p>
+
+    <label for="cloudflare">Token de Cloudflare (opcional)</label>
+    <input type="password" id="cloudflare" name="cloudflare" autocomplete="off" autocapitalize="none" spellcheck="false">
+    <p class="hint">Con el, el instalador crea los registros DNS y el certificado HTTPS por ti, y lo renueva solo. En Cloudflare: Mi perfil, Tokens de API, plantilla "Editar DNS de zona", limitado a tu dominio. Sin token, tendras que hacer ambas cosas a mano.</p>
+    <p class="hint warn" id="plain" hidden>Esta pagina va sin cifrar. Para pegar el token con seguridad, abre el asistente con <b>--local</b> y un tunel SSH, o usa un token que borraras al terminar.</p>
+
+    <details>
+      <summary>Opciones avanzadas</summary>
+      <label for="proxy">Como publicar</label>
+      <select id="proxy" name="proxy">
+        <option value="auto">Automatico (nginx si ya hay uno)</option>
+        <option value="nginx">Usar el nginx del servidor</option>
+        <option value="traefik">Traefik propio (puertos 80 y 443)</option>
+      </select>
+      <label for="cert">Carpeta del certificado (con nginx)</label>
+      <input type="text" id="cert" name="cert" placeholder="/etc/letsencrypt/live/panel.midominio.com">
+      <p class="hint" id="certs"></p>
+      <label for="panel">Direccion del panel (si no quieres panel.tudominio)</label>
+      <input type="text" id="panel" name="panel" autocapitalize="none">
+      <label for="entornos">Dominio de los entornos (si no quieres odoo.tudominio)</label>
+      <input type="text" id="entornos" name="entornos" autocapitalize="none">
+      <label for="backend">Imagen del backend</label>
+      <input type="text" id="backend" name="backend" autocapitalize="none">
+      <label for="web">Imagen del panel web</label>
+      <input type="text" id="web" name="web" autocapitalize="none">
+    </details>
+
+    <div class="row">
+      <button type="button" class="secondary" id="review">Revisar</button>
+      <button type="button" id="install" disabled>Instalar</button>
+    </div>
+  </form>
+
+  <div class="card" id="result" hidden></div>
+  <div class="card" id="progress" hidden>
+    <h2 id="ptitle">Instalando...</h2>
+    <pre id="log"></pre>
+  </div>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+// The token goes in clear unless the page is served from this very machine or over https.
+$('plain').hidden = ['127.0.0.1', 'localhost'].includes(location.hostname) || location.protocol === 'https:';
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
+const body = () => new URLSearchParams(new FormData($('f'))).toString();
+const call = async (path, post) => {
+  const r = await fetch(path, post ? { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: body() } : undefined);
+  return r.json();
+};
+
+call('info').then((i) => {
+  const box = $('info');
+  box.replaceChildren(el('b', '', i.nginx ? 'Se encontro nginx en este servidor.' : 'No hay nginx: se usara Traefik propio.'),
+    el('div', 'muted', 'IP: ' + i.ip + (i.certs.length ? ' · certificados: ' + i.certs.join(', ') : '')));
+  if (i.certs.length) $('certs').textContent = 'Carpetas en /etc/letsencrypt/live: ' + i.certs.join(', ');
+  // Options given when the assistant was started come filled in.
+  for (const [k, v] of Object.entries(i.defaults)) if (v && $(k)) $(k).value = v;
+  $('dominio').dispatchEvent(new Event('input'));
+});
+
+$('f').addEventListener('input', () => { $('install').disabled = true; });
+$('dominio').addEventListener('input', () => {
+  const d = $('dominio').value.trim() || 'tudominio';
+  $('names').textContent = 'El panel quedara en panel.' + d + ' y cada entorno de Odoo en nombre.odoo.' + d + '.';
+});
+
+$('review').onclick = async () => {
+  if (!$('f').reportValidity()) return;
+  $('review').disabled = true;
+  const box = $('result');
+  box.hidden = false;
+  box.className = 'card';
+  box.replaceChildren(el('span', 'muted', 'Revisando...'));
+  try {
+    const r = await call('revisar', true);
+    const out = [];
+    if (r.error) {
+      const ul = el('ul'); ul.append(el('li', 'bad', r.error));
+      out.push(el('h2', '', 'Falta corregir'), ul);
+    } else {
+      out.push(el('h2', '', r.ok ? 'Todo listo para instalar' : 'Hay que corregir antes de instalar'));
+      const ul = el('ul');
+      r.problems.forEach((t) => ul.append(el('li', 'bad', t)));
+      r.warnings.forEach((t) => ul.append(el('li', 'warn', t)));
+      r.plan.forEach((t) => ul.append(el('li', 'plan', t)));
+      out.push(ul);
+      $('install').disabled = !r.ok;
+    }
+    box.replaceChildren(...out);
+  } catch (e) {
+    box.replaceChildren(el('span', 'bad', 'No se pudo revisar: ' + e));
+  }
+  $('review').disabled = false;
+};
+
+let from = 0, timer = null;
+const poll = async () => {
+  const s = await call('estado?desde=' + from);
+  const log = $('log');
+  if (s.lines.length) { log.append(document.createTextNode(s.lines.join('\n') + '\n')); log.scrollTop = log.scrollHeight; }
+  from = s.next;
+  if (s.state === 'done') {
+    clearInterval(timer);
+    const card = $('progress'); card.className = 'card done';
+    $('ptitle').textContent = 'Instalado';
+    const a = el('a', '', s.url); a.href = s.url;
+    const p = el('p', '', 'Abre '); p.append(a, document.createTextNode('. La contrasena del administrador esta en la terminal del servidor; guardala ahora.'));
+    card.insertBefore(p, $('log'));
+  } else if (s.state === 'failed') {
+    clearInterval(timer);
+    $('progress').className = 'card failed';
+    $('ptitle').textContent = 'Fallo la instalacion';
+    $('review').disabled = false;
+  }
+};
+
+$('install').onclick = async () => {
+  $('install').disabled = true; $('review').disabled = true;
+  const r = await call('instalar', true);
+  if (r.error) { $('result').replaceChildren(el('span', 'bad', r.error)); $('review').disabled = false; return; }
+  $('progress').hidden = false; $('log').textContent = ''; from = 0;
+  timer = setInterval(poll, 1500);
+};
+</script>
+</body>
+</html>

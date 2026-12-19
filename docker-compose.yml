@@ -26,6 +26,17 @@ services:
       - --providers.docker.exposedbydefault=false
       - --providers.docker.network=odoo_community_net
       - --entrypoints.web.address=:80
+      # Host and time of each request: the panel switches off environments nobody uses (PROXY_CONTAINER).
+      - --accesslog=true
+      - --accesslog.format=json
+      - --accesslog.fields.defaultmode=drop
+      - --accesslog.fields.names.RequestHost=keep
+      - --accesslog.fields.names.StartUTC=keep
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     ports:
       - "80:80"
     volumes:

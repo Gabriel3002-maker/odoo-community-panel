@@ -67,7 +67,9 @@ except Exception:
         o.database_bytes(&env.name),
         o.odoo_exec(&env.name, PROBE, &[], None, None),
     );
-    let text = probe.map(|(_, out, _)| String::from_utf8_lossy(&out).into_owned()).unwrap_or_default();
+    let text = probe
+        .map(|(_, out, _)| String::from_utf8_lossy(&out).into_owned())
+        .unwrap_or_default();
     let (files, latency) = text.split_once("---").unwrap_or(("", ""));
     Ok(Json(json!({
         "odoo": odoo,
@@ -114,8 +116,15 @@ pub async fn shell(
     if !valid {
         return Err(AppError::Unauthorized);
     }
-    let env = instance::Entity::find_by_id(id).one(&s.db).await?.ok_or(AppError::NotFound)?;
-    let shell = s.orchestrator.open_shell(&env.name, &env.db_password).await.map_err(docker_error)?;
+    let env = instance::Entity::find_by_id(id)
+        .one(&s.db)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    let shell = s
+        .orchestrator
+        .open_shell(&env.name, &env.db_password)
+        .await
+        .map_err(docker_error)?;
     Ok(ws.on_upgrade(move |socket| terminal(s, socket, shell)))
 }
 
@@ -212,7 +221,9 @@ pub async fn upgrade_test(
 ) -> Result<Json<Value>, AppError> {
     let env = running(&s, user, id).await?;
     let Some(target) = next_version(&env.odoo_version) else {
-        return Err(AppError::BadRequest("no hay una version mas nueva a la que probar".into()));
+        return Err(AppError::BadRequest(
+            "no hay una version mas nueva a la que probar".into(),
+        ));
     };
     ensure_idle(&s, &env).await?;
     let job = open_job(&s, &env, "upgrade").await?;
@@ -238,7 +249,9 @@ fn safe_path(path: &str) -> bool {
     !path.is_empty()
         && !path.starts_with('/')
         && !path.contains('\0')
-        && path.split('/').all(|p| !p.is_empty() && p != "." && p != ".." && p != ".git")
+        && path
+            .split('/')
+            .all(|p| !p.is_empty() && p != "." && p != ".." && p != ".git")
 }
 
 pub async fn files(
@@ -251,9 +264,15 @@ pub async fn files(
  \( -name '*.py' -o -name '*.xml' -o -name '*.csv' -o -name '*.js' -o -name '*.scss' -o -name '*.css' -o -name '*.po' \
     -o -name '*.pot' -o -name '*.md' -o -name '*.rst' -o -name '*.txt' -o -name '*.json' -o -name '*.yml' -o -name '*.yaml' \) \
  -print | cut -c3- | sort | head -n 5000"#;
-    let (code, out, err) = s.orchestrator.odoo_exec(&env.name, LIST, &[], None, None).await.map_err(docker_error)?;
+    let (code, out, err) = s
+        .orchestrator
+        .odoo_exec(&env.name, LIST, &[], None, None)
+        .await
+        .map_err(docker_error)?;
     if code != 0 {
-        return Err(AppError::BadRequest(format!("no se pudieron listar los archivos: {err}")));
+        return Err(AppError::BadRequest(format!(
+            "no se pudieron listar los archivos: {err}"
+        )));
     }
     Ok(Json(String::from_utf8_lossy(&out).lines().map(String::from).collect()))
 }
@@ -289,7 +308,11 @@ pub async fn read_file(
         return Err(AppError::BadRequest("ruta invalida".into()));
     }
     let script = format!("{RESOLVE}[ $(stat -c %s \"$p\") -le {MAX_FILE} ] || exit 4\ncat \"$p\"");
-    let (code, out, _) = s.orchestrator.odoo_exec(&env.name, &script, &[&q.path], None, None).await.map_err(docker_error)?;
+    let (code, out, _) = s
+        .orchestrator
+        .odoo_exec(&env.name, &script, &[&q.path], None, None)
+        .await
+        .map_err(docker_error)?;
     if code != 0 {
         return Err(file_error(code));
     }
@@ -325,7 +348,13 @@ pub async fn write_file(
     let size = req.content.len().to_string();
     let (code, _, _) = s
         .orchestrator
-        .odoo_exec(&env.name, &script, &[&req.path, &size], Some(req.content.as_bytes()), Some("root"))
+        .odoo_exec(
+            &env.name,
+            &script,
+            &[&req.path, &size],
+            Some(req.content.as_bytes()),
+            Some("root"),
+        )
         .await
         .map_err(docker_error)?;
     if code != 0 {
@@ -344,13 +373,18 @@ pub async fn apply(
     let env = running(&s, user, id).await?;
     ensure_idle(&s, &env).await?;
     let repos = repos_of(&s, env.project_id).await?;
-    let dirs: Vec<String> = repos.iter().filter_map(|r| parse_repo(&r.repo_url).ok()).map(|(_, d)| d).collect();
+    let dirs: Vec<String> = repos
+        .iter()
+        .filter_map(|r| parse_repo(&r.repo_url).ok())
+        .map(|(_, d)| d)
+        .collect();
     let job = open_job(&s, &env, "editor").await?;
     tokio::spawn(async move {
         let o = &s.orchestrator;
         let result = async {
             o.stop_odoo(&env.name).await?;
-            o.upgrade_modules(&env.name, &env.odoo_version, &env.db_password, &dirs, "upgrade").await
+            o.upgrade_modules(&env.name, &env.odoo_version, &env.db_password, &dirs, "upgrade")
+                .await
         }
         .await;
         let (mut ok, mut log) = match result {
@@ -376,8 +410,17 @@ pub async fn git_changes(
     let env = running(&s, user, id).await?;
     let mut repos = Vec::new();
     for r in repos_of(&s, env.project_id).await? {
-        let Ok((_, dir)) = parse_repo(&r.repo_url) else { continue };
-        let Some(changes) = s.orchestrator.git_changes(&env.name, &dir).await.map_err(docker_error)? else { continue };
+        let Ok((_, dir)) = parse_repo(&r.repo_url) else {
+            continue;
+        };
+        let Some(changes) = s
+            .orchestrator
+            .git_changes(&env.name, &dir)
+            .await
+            .map_err(docker_error)?
+        else {
+            continue;
+        };
         repos.push(json!({
             "repo_id": r.id,
             "dir": dir,
@@ -412,12 +455,22 @@ pub async fn git_commit(
     if req.files.is_empty() || req.files.len() > 500 || !req.files.iter().all(|f| safe_path(f) && !f.contains('\n')) {
         return Err(bad("elige los archivos a incluir"));
     }
-    let repo = repos_of(&s, env.project_id).await?.into_iter().find(|r| r.id == req.repo_id).ok_or(AppError::NotFound)?;
+    let repo = repos_of(&s, env.project_id)
+        .await?
+        .into_iter()
+        .find(|r| r.id == req.repo_id)
+        .ok_or(AppError::NotFound)?;
     let (url, dir) = parse_repo(&repo.repo_url)?;
     let Some(token) = repo.token.clone() else {
-        return Err(bad("este repositorio no tiene token: agrega en Settings uno con permiso de escritura"));
+        return Err(bad(
+            "este repositorio no tiene token: agrega en Settings uno con permiso de escritura",
+        ));
     };
-    let author = user::Entity::find_by_id(user_id).one(&s.db).await?.ok_or(AppError::Unauthorized)?.email;
+    let author = user::Entity::find_by_id(user_id)
+        .one(&s.db)
+        .await?
+        .ok_or(AppError::Unauthorized)?
+        .email;
 
     // A running job keeps deploys and builds away from the checkout meanwhile.
     ensure_idle(&s, &env).await?;
@@ -436,10 +489,22 @@ pub async fn git_commit(
         Ok(r) => r,
         Err(e) => (1, format!("error de docker: {e}")),
     };
-    let sha = out.lines().rev().find_map(|l| l.strip_prefix("SHA ")).map(str::to_string);
+    let sha = out
+        .lines()
+        .rev()
+        .find_map(|l| l.strip_prefix("SHA "))
+        .map(str::to_string);
     let ok = code == 0 && sha.is_some();
-    let error = if ok { String::new() } else { commit_error(code, &out, &env.branch) };
-    let log = format!("Commit y push a {dir} ({})\nArchivos:\n{}\n{out}\n{error}", env.branch, req.files.join("\n"));
+    let error = if ok {
+        String::new()
+    } else {
+        commit_error(code, &out, &env.branch)
+    };
+    let log = format!(
+        "Commit y push a {dir} ({})\nArchivos:\n{}\n{out}\n{error}",
+        env.branch,
+        req.files.join("\n")
+    );
     close_job(&s, job, env.id, ok, log).await;
     // No repo_id: the watcher must still see the new commit as pending and build or deploy it.
     let info = deployment::ActiveModel {
@@ -457,7 +522,8 @@ pub async fn git_commit(
 }
 
 fn commit_error(code: i64, out: &str, branch: &str) -> String {
-    let denied = out.contains("403") || out.contains("401") || out.contains("denied") || out.contains("Authentication failed");
+    let denied =
+        out.contains("403") || out.contains("401") || out.contains("denied") || out.contains("Authentication failed");
     match code {
         5 => {
             let file = out.lines().find_map(|l| l.strip_prefix("CONFLICT ")).unwrap_or("un archivo");

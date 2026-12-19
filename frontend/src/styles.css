@@ -217,6 +217,15 @@ button.project:hover { border-color: var(--accent); box-shadow: var(--shadow-up)
 .backup { padding: 12px 0; border-top: 1px solid var(--border); }
 .backup select { max-width: 240px; padding: 5px 8px; }
 .backup button { padding: 5px 12px; font-size: 13px; }
+.schedule { margin: 10px 0 14px; }
+.schedule select { margin-left: 8px; width: auto; }
+.schedule p { margin: 6px 0 0; }
+.cloud { display: flex; flex-direction: column; gap: 12px; margin-top: 12px; max-width: 640px; }
+.cloud label { display: flex; flex-direction: column; gap: 4px; font-weight: 500; }
+.cloud textarea { padding: 9px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); color: var(--text); font: 13px ui-monospace, Consolas, monospace; resize: vertical; }
+.cloud pre { margin: 6px 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; white-space: pre-wrap; word-break: break-all; font-size: 12.5px; user-select: all; }
+.cloud ol { margin: 0; padding-left: 20px; }
+.cloud button { align-self: flex-start; }
 .terminal { height: 480px; background: #1e1e1e; padding: 10px; border-radius: var(--radius); margin-top: 8px; box-shadow: var(--shadow); }
 .metrics { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; }
 .metric { display: flex; flex-direction: column; gap: 4px; margin: 0; }

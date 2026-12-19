@@ -5,6 +5,7 @@ import Monitor from "./Monitor";
 import Shell from "./Shell";
 import Upgrade from "./Upgrade";
 import History from "./History";
+import IdleStop from "./IdleStop";
 import Icon from "./icons";
 import LogActions from "./LogActions";
 import { api, Build, Deployment, Environment, Repo } from "./api";
@@ -262,6 +263,7 @@ export default function EnvPane({ env, projectId, onChanged, onDeleted, onError 
               : "Cada commit se prueba primero en una base desechable y solo se despliega si pasa."}
           </p>
           </section>
+          <IdleStop env={env} onError={onError} />
           <section className="card">
           <h3>Acciones</h3>
           <div className="row">

@@ -15,6 +15,11 @@ pub struct Model {
     pub size_kb: i64,
     pub detail: String,
     pub created_at: DateTimeUtc,
+    /// Folder of the cloud copy; empty when there is none.
+    pub remote: String,
+    /// "" | uploading | done | failed
+    pub remote_status: String,
+    pub remote_detail: String,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

@@ -73,7 +73,9 @@ impl Orchestrator {
 
     /// Uncommitted files of one repo as (status, path); `None` when it is not checked out.
     pub async fn git_changes(&self, name: &str, dir: &str) -> Result<Option<Vec<(String, String)>>, Error> {
-        let (code, out) = self.git_helper(name, vec![format!("DIR={dir}")], CHANGES_SCRIPT).await?;
+        let (code, out) = self
+            .git_helper(name, vec![format!("DIR={dir}")], CHANGES_SCRIPT)
+            .await?;
         if code != 0 {
             return Ok(None);
         }

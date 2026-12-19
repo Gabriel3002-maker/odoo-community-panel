@@ -83,7 +83,7 @@ export default function BuildsBoard({ projectId, envs, onError }: Props) {
       // The deploy that follows a good build is already told by the build's card.
       const extra = deploys.flatMap(({ id, list }) =>
         list
-          .filter((d) => !["database", "modules", "backup", "restore", "editor", "upgrade", "commit"].includes(d.trigger))
+          .filter((d) => !["database", "modules", "backup", "restore", "editor", "upgrade", "commit", "idle_stop"].includes(d.trigger))
           .filter((d) => (d.trigger === "build" ? d.status === "failed" : d.commit_sha || d.status !== "success"))
           .map((d) => fromDeploy(id, d)),
       );
