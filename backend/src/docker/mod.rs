@@ -203,6 +203,13 @@ echo NEUTRALIZE_OK"#;
 const UPGRADE_SCRIPT: &str = r#"export PGPASSWORD="$PASSWORD" LANG=C.UTF-8 LC_ALL=C.UTF-8
 sql() { psql -h "$HOST" -U "$USER" -v ON_ERROR_STOP=1 -At -d "$1" -c "$2"; }
 : > /tmp/mods
+n=0
+until pg_isready -h "$HOST" -U "$USER" >/dev/null 2>&1; do
+  n=$((n + 1))
+  if [ "$n" -ge 30 ]; then echo "DB_UNAVAILABLE: la base de datos no responde"; exit 1; fi
+  sleep 2
+done
+n=0
 for d in $DIRS; do
   SCOPE="$d" python3 -c "$DISCOVER_PY" | sed -n 's/^MODS=//p' | tr ',' '\n' | grep . >> /tmp/mods
 done
@@ -323,6 +330,8 @@ pub struct GitCheckout<'a> {
     pub branch: &'a str,
     /// Branch to use when `branch` does not exist in the repo.
     pub fallback: Option<&'a str>,
+    /// With `branch` missing, leave an existing checkout alone even if it came from another branch.
+    pub keep_cloned: bool,
     /// Folder inside the volume.
     pub dir: &'a str,
     pub token: Option<&'a str>,
@@ -344,18 +353,29 @@ retry() {
     sleep 3
   done
 }
+KEEP=""
 if [ -n "$FALLBACK" ] && [ "$FALLBACK" != "$BRANCH" ]; then
   rc=0
   git -c "http.extraheader=$HDR" ls-remote --exit-code --heads "$REPO_URL" "$BRANCH" >/dev/null 2>&1 || rc=$?
   if [ "$rc" = "2" ]; then
-    echo "la rama '$BRANCH' no existe en $DIR; se usa '$FALLBACK'"
-    BRANCH="$FALLBACK"
+    # A checkout that came from that branch means it was deleted: nothing is replaced.
+    if [ -d "$DIR/.git" ] &&
+      { [ "$KEEP_CLONED" = "1" ] || [ "$(git -C "$DIR" rev-parse --abbrev-ref HEAD)" = "$BRANCH" ]; }; then
+      echo "AVISO: la rama '$BRANCH' no existe en $DIR; se deja el codigo como esta"
+      KEEP=1
+    else
+      echo "la rama '$BRANCH' no existe en $DIR; se usa '$FALLBACK'"
+      BRANCH="$FALLBACK"
+    fi
   fi
 fi
-if [ -d "$DIR/.git" ]; then
+if [ -n "$KEEP" ]; then
+  cd "$DIR"
+elif [ -d "$DIR/.git" ]; then
   cd "$DIR"
   retry git -c "http.extraheader=$HDR" fetch --depth 1 origin "$BRANCH"
-  git reset --hard FETCH_HEAD
+  # Unlike reset, this leaves the local branch named after what is checked out.
+  git checkout -q -f -B "$BRANCH" FETCH_HEAD
 else
   retry git -c "http.extraheader=$HDR" clone --depth 1 --branch "$BRANCH" "$REPO_URL" "$DIR"
   cd "$DIR"
@@ -1019,6 +1039,18 @@ impl Orchestrator {
         .await
     }
 
+    pub async fn start_db(&self, name: &str) -> Result<(), bollard::errors::Error> {
+        self.docker
+            .start_container(&db_name(name), None::<StartContainerOptions<String>>)
+            .await
+    }
+
+    pub async fn stop_db(&self, name: &str) -> Result<(), bollard::errors::Error> {
+        self.docker
+            .stop_container(&db_name(name), Some(StopContainerOptions { t: 30 }))
+            .await
+    }
+
     pub async fn stop_odoo(&self, name: &str) -> Result<(), bollard::errors::Error> {
         self.docker
             .stop_container(&odoo_name(name), Some(StopContainerOptions { t: 30 }))
@@ -1040,6 +1072,7 @@ impl Orchestrator {
             repo_url,
             branch,
             fallback,
+            keep_cloned,
             dir,
             token,
         } = *checkout;
@@ -1049,6 +1082,7 @@ impl Orchestrator {
             format!("REPO_URL={repo_url}"),
             format!("BRANCH={branch}"),
             format!("FALLBACK={}", fallback.unwrap_or("")),
+            format!("KEEP_CLONED={}", u8::from(keep_cloned)),
             format!("DIR={dir}"),
             "GIT_TERMINAL_PROMPT=0".to_string(),
         ];

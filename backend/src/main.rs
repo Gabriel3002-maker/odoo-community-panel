@@ -13,6 +13,7 @@ use uuid::Uuid;
 
 mod auth;
 mod backups;
+mod branches;
 mod builds;
 mod config;
 mod db;

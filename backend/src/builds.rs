@@ -388,6 +388,7 @@ async fn run_build_task(
                 repo_url: &clone_url,
                 branch: b,
                 fallback,
+                keep_cloned: false,
                 dir: &dir,
                 token: r.token.as_deref(),
             })

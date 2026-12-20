@@ -2,14 +2,14 @@
 //! build passes. It does what the GitHub webhook does, for panels GitHub cannot reach.
 
 use crate::{
-    builds,
-    github::{self, Branches},
+    branches, builds,
+    github::Branches,
     handlers::{instances::ensure_idle, repo::start_deploy},
     models::{build, deployment, instance, repo, watch},
     AppState,
 };
 use sea_orm::{ActiveModelTrait, ColumnTrait, DbErr, EntityTrait, QueryFilter, QueryOrder, Set};
-use std::time::Duration;
+use std::{collections::HashMap, time::Duration};
 use uuid::Uuid;
 
 /// POLL_SECONDS sets the interval; 0 turns watching off.
@@ -30,35 +30,52 @@ pub async fn run(s: AppState) {
 }
 
 async fn tick(s: &AppState) -> Result<(), DbErr> {
+    let mut projects: HashMap<Uuid, Vec<repo::Model>> = HashMap::new();
     for r in repo::Entity::find().all(&s.db).await? {
+        projects.entry(r.project_id).or_default().push(r);
+    }
+    for (project, repos) in projects {
         let envs = instance::Entity::find()
-            .filter(instance::Column::ProjectId.eq(r.project_id))
+            .filter(instance::Column::ProjectId.eq(project))
             .filter(instance::Column::Status.eq("running"))
             .all(&s.db)
             .await?;
         if envs.is_empty() {
             continue;
         }
-        let heads = match github::branches(&r.repo_url, r.token.as_deref()).await {
+        // All or nothing: with one repository unread, a branch could look deleted when it is not.
+        let heads = match branches::heads_of(&repos).await {
             Ok(h) => h,
             Err(e) => {
-                log::warn!("{}: {e}", r.repo_url);
+                log::warn!("{e}");
                 continue;
             }
         };
         for env in envs {
-            check(s, &env, &r, &heads).await?;
+            let in_any = heads.iter().any(|h| h.contains_key(&env.branch));
+            for (r, heads) in repos.iter().zip(&heads) {
+                check(s, &env, r, heads, in_any).await?;
+            }
         }
     }
     Ok(())
 }
 
-async fn check(s: &AppState, env: &instance::Model, r: &repo::Model, heads: &Branches) -> Result<(), DbErr> {
-    // Same rule as a deploy: the environment's branch, else the repo's default one.
-    let Some((branch, head)) = heads
-        .get_key_value(&env.branch)
-        .or_else(|| heads.get_key_value(&r.branch))
-    else {
+async fn check(
+    s: &AppState,
+    env: &instance::Model,
+    r: &repo::Model,
+    heads: &Branches,
+    in_any: bool,
+) -> Result<(), DbErr> {
+    let followed = branches::followed(
+        &env.branch,
+        env.stage == "production",
+        &r.branch,
+        heads.contains_key(&env.branch),
+        in_any,
+    );
+    let Some((branch, head)) = followed.and_then(|b| heads.get_key_value(b)) else {
         return Ok(());
     };
     let seen = watch::Entity::find()

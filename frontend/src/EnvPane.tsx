@@ -5,6 +5,7 @@ import Monitor from "./Monitor";
 import Shell from "./Shell";
 import Upgrade from "./Upgrade";
 import History from "./History";
+import BranchNotice from "./BranchNotice";
 import IdleStop from "./IdleStop";
 import Icon from "./icons";
 import LogActions from "./LogActions";
@@ -144,6 +145,8 @@ export default function EnvPane({ env, projectId, onChanged, onDeleted, onError 
           <span className="connect off">Connect</span>
         )}
       </header>
+
+      <BranchNotice env={env} />
 
       <nav className="tabs">
         {TABS.map((t) => (

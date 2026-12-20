@@ -4,7 +4,7 @@ use super::{
 };
 use crate::{
     auth::AuthUser,
-    builds,
+    branches, builds,
     docker::{addons_volume, GitCheckout},
     error::AppError,
     models::{deployment, instance, repo},
@@ -193,6 +193,16 @@ fn truncate(log: String) -> String {
     }
 }
 
+/// Whether no repository of the project has this branch. Unreadable repositories count as "no".
+async fn branch_is_gone(s: &AppState, project_id: Uuid, branch: &str) -> bool {
+    let Ok(all) = repos_of(s, project_id).await else {
+        return false;
+    };
+    branches::heads_of(&all)
+        .await
+        .is_ok_and(|heads| !heads.iter().any(|h| h.contains_key(branch)))
+}
+
 /// Updates the given repos in the instance's addons volume (one deployment, one Odoo restart).
 pub(crate) async fn start_deploy(
     s: &AppState,
@@ -233,6 +243,7 @@ pub(crate) async fn start_deploy(
     let (st, name, dep_id, env_branch) = (s.clone(), inst.name.clone(), dep.id, inst.branch.clone());
     let (version, db_password) = (inst.odoo_version.clone(), inst.db_password.clone());
     let instance_id = inst.id;
+    let (project_id, production) = (inst.project_id, inst.stage == "production");
     // A quick environment also gets new modules on push; production only ever updates on its own.
     let mode = if trigger == "push" && inst.stage != "production" {
         "sync"
@@ -253,6 +264,10 @@ pub(crate) async fn start_deploy(
             Err(e) => failure = Some(format!("no se pudo respaldar el codigo: {e}")),
         }
         let saved = failure.is_none();
+        // A switched-off environment is updated and left switched off.
+        let was_off = st.orchestrator.status(&name).await == "exited";
+        // With its branch in no repository, staging and development keep the code they have.
+        let keep_cloned = !production && branch_is_gone(&st, project_id, &env_branch).await;
         let mut dirs = Vec::new();
         for r in &repos {
             if failure.is_some() {
@@ -271,6 +286,7 @@ pub(crate) async fn start_deploy(
                     repo_url: &clone_url,
                     branch: &env_branch,
                     fallback: Some(&r.branch),
+                    keep_cloned,
                     dir: &dir,
                     token: r.token.as_deref(),
                 })
@@ -296,7 +312,14 @@ pub(crate) async fn start_deploy(
         }
         if failure.is_none() {
             log.push_str("== actualizando modulos instalados ==\n");
-            match st.orchestrator.stop_odoo(&name).await {
+            // The update needs the database; Odoo itself must not be running.
+            let ready = if was_off {
+                log.push_str("el entorno estaba apagado: se actualiza y se deja apagado\n");
+                st.orchestrator.start_db(&name).await
+            } else {
+                st.orchestrator.stop_odoo(&name).await
+            };
+            match ready {
                 Ok(()) => match st
                     .orchestrator
                     .upgrade_modules(&name, &version, &db_password, &dirs, mode)
@@ -310,7 +333,7 @@ pub(crate) async fn start_deploy(
                     }
                     Err(e) => failure = Some(format!("error de docker al actualizar modulos: {e}")),
                 },
-                Err(e) => failure = Some(format!("error deteniendo Odoo: {e}")),
+                Err(e) => failure = Some(format!("error preparando el entorno: {e}")),
             }
         }
         if failure.is_some() && saved {
@@ -321,7 +344,9 @@ pub(crate) async fn start_deploy(
             }
         }
         // Also brings Odoo back after a failed update.
-        if let Err(e) = st.orchestrator.restart_odoo(&name).await {
+        if was_off {
+            st.orchestrator.stop_db(&name).await.ok();
+        } else if let Err(e) = st.orchestrator.restart_odoo(&name).await {
             failure.get_or_insert(format!("error reiniciando Odoo: {e}"));
         }
         st.orchestrator.remove_volume(&snapshot).await;
@@ -436,8 +461,27 @@ pub async fn github_webhook(
                 .filter(instance::Column::Status.eq("running"))
                 .all(&s.db)
                 .await?;
-            // Environments tracking this branch are built and, if the build passes, deployed.
-            let tracking: Vec<&instance::Model> = envs.iter().filter(|e| e.branch == branch).collect();
+            // Environments tracking this branch are built and, if the build passes, deployed. Same
+            // rule as the watcher; if the repositories cannot be read, only an exact name counts.
+            let heads = if envs.iter().any(|e| e.branch != branch) {
+                branches::heads_of(&all).await.ok()
+            } else {
+                None
+            };
+            let follows = |env: &instance::Model| {
+                if env.branch == branch {
+                    return true;
+                }
+                let Some(heads) = &heads else {
+                    return false;
+                };
+                let mine = all.iter().zip(heads).find(|(r, _)| r.id == target.id);
+                let in_this = mine.is_some_and(|(_, h)| h.contains_key(&env.branch));
+                let in_any = heads.iter().any(|h| h.contains_key(&env.branch));
+                branches::followed(&env.branch, env.stage == "production", &target.branch, in_this, in_any)
+                    == Some(branch)
+            };
+            let tracking: Vec<&instance::Model> = envs.iter().filter(|e| follows(e)).collect();
             let mut started = Vec::new();
             if tracking.is_empty() {
                 // No environment follows this branch: still verify it, hosted on production.

@@ -7,6 +7,7 @@ use super::{
 };
 use crate::{
     auth::AuthUser,
+    branches,
     error::AppError,
     github,
     models::{build, deployment, instance, project, repo, user},
@@ -392,6 +393,15 @@ pub async fn create_environment(
     let envs = envs_of(&s, id).await?;
     if envs.iter().any(|e| e.branch == branch) {
         return Err(AppError::Conflict("ya hay un entorno para esa rama".into()));
+    }
+    let repos = repos_of(&s, id).await?;
+    if !repos.is_empty() {
+        let heads = branches::heads_of(&repos).await.map_err(AppError::BadRequest)?;
+        if !heads.iter().any(|h| h.contains_key(&branch)) {
+            return Err(AppError::BadRequest(format!(
+                "la rama '{branch}' no existe en tus repositorios; creala en GitHub y vuelve a intentarlo"
+            )));
+        }
     }
     let source = if req.stage == "staging" {
         let prod = envs
