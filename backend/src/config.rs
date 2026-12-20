@@ -19,6 +19,11 @@ pub struct Config {
     pub proxy_container: Option<String>,
     /// Hours without use before a development or staging environment is switched off (0 = never).
     pub idle_stop_hours: i32,
+    /// Most memory and CPU an environment may take, so that one cannot starve the rest of the
+    /// server (0 = no limit).
+    pub odoo_memory_mb: i64,
+    pub db_memory_mb: i64,
+    pub odoo_cpus: f64,
 }
 
 const DEFAULT_SECRET: &str = "change-me-in-production";
@@ -39,6 +44,9 @@ impl Config {
             allow_registration: get("ALLOW_REGISTRATION", "true") != "false",
             proxy_container: Some(get("PROXY_CONTAINER", "")).filter(|name| !name.is_empty()),
             idle_stop_hours: get("IDLE_STOP_HOURS", "6").parse().unwrap_or(6),
+            odoo_memory_mb: get("ODOO_MEMORY_MB", "1536").parse().unwrap_or(1536),
+            db_memory_mb: get("DB_MEMORY_MB", "768").parse().unwrap_or(768),
+            odoo_cpus: get("ODOO_CPUS", "1.5").parse().unwrap_or(1.5),
         }
     }
 

@@ -1,5 +1,6 @@
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import { api, ProjectSummary, UnauthorizedError } from "./api";
+import ChangePassword from "./ChangePassword";
 import Icon from "./icons";
 
 interface Props {
@@ -62,6 +63,7 @@ export default function ProjectsPage({ onOpen, onLogout }: Props) {
           <Icon name="box" size={20} /> Odoo Community
         </span>
         <span className="spacer" />
+        <ChangePassword onLogout={onLogout} />
         <button className="link light" onClick={onLogout}>
           <Icon name="logout" /> Salir
         </button>

@@ -164,6 +164,9 @@ export const api = {
   login: (email: string, password: string) => post<{ token: string }>("/auth/login", { email, password }),
   register: (email: string, password: string) => post<{ token: string }>("/auth/register", { email, password }),
 
+  changePassword: (current: string, next: string) =>
+    json("/auth/password", { method: "PUT", body: JSON.stringify({ current, new: next }) }),
+
   projects: () => json<ProjectSummary[]>("/projects"),
   createProject: (name: string, odoo_version: string, branch: string, email: string, password: string) =>
     post<{ project: Project; environment: Environment; admin_password: string }>("/projects", {

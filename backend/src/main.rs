@@ -20,6 +20,7 @@ mod docker;
 mod error;
 mod github;
 mod handlers;
+mod harden;
 mod idle;
 mod models;
 mod offsite;
@@ -83,6 +84,7 @@ async fn main() -> anyhow::Result<()> {
     tokio::spawn(watcher::run(state.clone()));
     tokio::spawn(backups::run(state.clone()));
     tokio::spawn(idle::run(state.clone()));
+    tokio::spawn(harden::run(state.clone()));
 
     let app = Router::new()
         .route("/health", get(handlers::health))
@@ -124,6 +126,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/projects/:id/branches", get(handlers::projects::list_branches))
         .route("/auth/register", post(handlers::auth::register))
         .route("/auth/login", post(handlers::auth::login))
+        .route("/auth/password", axum::routing::put(handlers::auth::change_password))
         .route(
             "/projects",
             get(handlers::projects::list_projects).post(handlers::projects::create_project),

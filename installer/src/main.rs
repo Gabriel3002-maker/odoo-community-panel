@@ -1,6 +1,7 @@
 //! odoo-panel-install: installs, updates and removes the panel on a server that has Docker.
 
 mod cloudflare;
+mod dbbackup;
 mod docker;
 mod plan;
 mod web;
@@ -677,6 +678,7 @@ pub(crate) fn install(args: &Args, update: bool) -> Result<(), String> {
     } else {
         say("Crea tu usuario con: odoo-panel-install crear-usuario --email tu@correo.com");
     }
+    dbbackup::schedule(&args.dir);
     say!("\nListo: {}", s.panel_url());
     Ok(())
 }
@@ -718,6 +720,7 @@ fn uninstall(args: &Args) -> Result<(), String> {
     if args.delete_data {
         fs::remove_dir_all(&args.dir).map_err(|e| e.to_string())?;
     }
+    dbbackup::unschedule();
     if Path::new(cloudflare::CERT_ROOT).exists() {
         cloudflare::remove_renewal();
         say!(

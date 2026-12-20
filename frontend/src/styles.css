@@ -68,6 +68,8 @@ button.small { padding: 4px 12px; font-size: 13px; }
 .card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 18px 20px; margin: 14px 0; box-shadow: var(--shadow); }
 .card.empty { color: var(--muted); text-align: center; padding: 32px; }
 .card.notice { display: flex; flex-direction: column; gap: 8px; border-color: var(--accent); }
+.modal-back { position: fixed; inset: 0; z-index: 20; display: grid; place-items: center; padding: 16px; background: rgba(0, 0, 0, 0.45); }
+.card.modal { width: 100%; max-width: 360px; display: flex; flex-direction: column; gap: 10px; color: var(--text); text-align: left; }
 .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .row input { flex: 1; min-width: 160px; }
 .between { justify-content: space-between; align-items: flex-start; }

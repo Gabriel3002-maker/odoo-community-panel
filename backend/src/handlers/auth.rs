@@ -1,4 +1,9 @@
-use crate::{auth::create_token, error::AppError, models::user, AppState};
+use crate::{
+    auth::{create_token, AuthUser},
+    error::AppError,
+    models::user,
+    AppState,
+};
 use axum::{extract::State, http::HeaderMap, Json};
 use sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set};
 use serde::Deserialize;
@@ -138,6 +143,52 @@ pub async fn login(
     FAILURES.lock().unwrap().0.remove(&key);
     let token = create_token(u.id, &s.config.jwt_secret)?;
     Ok(Json(json!({ "token": token, "user": u })))
+}
+
+#[derive(Deserialize)]
+pub struct PasswordChange {
+    pub current: String,
+    pub new: String,
+}
+
+/// The signed-in user changes their own password. A wrong current one is a 400, not a 401: the
+/// session is fine and the panel must not sign the user out.
+pub async fn change_password(
+    State(s): State<AppState>,
+    AuthUser(user_id): AuthUser,
+    Json(c): Json<PasswordChange>,
+) -> Result<Json<Value>, AppError> {
+    let key = format!("password {user_id}");
+    if FAILURES.lock().unwrap().blocked(&key, Instant::now()) {
+        return Err(AppError::TooManyRequests(
+            "demasiados intentos; espera 15 minutos".into(),
+        ));
+    }
+    let u = user::Entity::find_by_id(user_id)
+        .one(&s.db)
+        .await?
+        .ok_or(AppError::Unauthorized)?;
+    if !bcrypt::verify(&c.current, &u.password_hash).unwrap_or(false) {
+        FAILURES.lock().unwrap().record(&key, Instant::now());
+        return Err(AppError::BadRequest("la contrasena actual no es correcta".into()));
+    }
+    // bcrypt only looks at the first 72 bytes.
+    if c.new.len() < 10 || c.new.len() > 72 {
+        return Err(AppError::BadRequest(
+            "la contrasena nueva debe tener entre 10 y 72 caracteres".into(),
+        ));
+    }
+    if c.new == c.current {
+        return Err(AppError::BadRequest("la contrasena nueva es igual a la actual".into()));
+    }
+    let update = user::ActiveModel {
+        id: Set(u.id),
+        password_hash: Set(hash(&c.new)?),
+        ..Default::default()
+    };
+    update.update(&s.db).await?;
+    FAILURES.lock().unwrap().0.remove(&key);
+    Ok(Json(json!({ "changed": true })))
 }
 
 #[cfg(test)]

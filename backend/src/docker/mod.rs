@@ -37,7 +37,7 @@ if [ -d /opt/odoo-panel/odoo_panel_connect ]; then
   SW="base,web,odoo_panel_connect"
   if [ -d /usr/lib/python3/dist-packages/odoo/addons/rpc ]; then SW="base,rpc,web,odoo_panel_connect"; fi
 fi
-{ grep -v -e '^admin_passwd' -e '^addons_path' -e '^server_wide_modules' -e '^proxy_mode' /etc/odoo/odoo.conf; echo "admin_passwd = $ADMIN_PASSWD"; echo "addons_path = $AP"; if [ -n "$SW" ]; then echo "server_wide_modules = $SW"; fi; if [ -n "$PROXY_MODE" ]; then echo "proxy_mode = True"; fi; } > /tmp/odoo.conf && cat /tmp/odoo.conf > /etc/odoo/odoo.conf && exec /entrypoint.sh odoo"#;
+{ grep -v -e '^admin_passwd' -e '^addons_path' -e '^server_wide_modules' -e '^proxy_mode' -e '^list_db' /etc/odoo/odoo.conf; echo "list_db = False"; echo "admin_passwd = $ADMIN_PASSWD"; echo "addons_path = $AP"; if [ -n "$SW" ]; then echo "server_wide_modules = $SW"; fi; if [ -n "$PROXY_MODE" ]; then echo "proxy_mode = True"; fi; } > /tmp/odoo.conf && cat /tmp/odoo.conf > /etc/odoo/odoo.conf && exec /entrypoint.sh odoo"#;
 
 // Finds installable modules under /mnt/extra-addons. Every repo contributes to the addons paths
 // (so dependencies across repos resolve); only modules under $SCOPE (a repo dir) are installed.
@@ -305,6 +305,7 @@ env.cr.commit()
 mod backup;
 pub mod exec;
 pub mod git;
+mod limits;
 mod offsite;
 mod proxy;
 mod upgrade;
@@ -455,7 +456,11 @@ impl Orchestrator {
                         "POSTGRES_USER=odoo".into(),
                         format!("POSTGRES_PASSWORD={db_password}"),
                     ]),
-                    host_config: Some(self.host_config(vec![format!("{db}-data:/var/lib/postgresql/data")])),
+                    host_config: Some(self.limited(
+                        self.host_config(vec![format!("{db}-data:/var/lib/postgresql/data")]),
+                        self.config.db_memory_mb,
+                        0.0,
+                    )),
                     ..Default::default()
                 },
             )
@@ -466,6 +471,7 @@ impl Orchestrator {
 
         self.create_odoo_container(name, odoo_version, db_password, admin_password, panel_secret)
             .await?;
+        self.start_odoo(name).await?;
 
         Ok(self.config.environment_url(name))
     }
@@ -519,18 +525,52 @@ impl Orchestrator {
                     ]),
                     entrypoint: Some(vec!["/bin/sh".into(), "-c".into(), ODOO_START_SCRIPT.into()]),
                     labels: Some(labels),
-                    host_config: Some(self.host_config(vec![
-                        format!("{app}-data:/var/lib/odoo"),
-                        format!("{}:/mnt/extra-addons", addons_volume(name)),
-                        format!("{PANEL_VOLUME}:{PANEL_MOUNT}:ro"),
-                    ])),
+                    host_config: Some(self.limited(
+                        self.host_config(vec![
+                            format!("{app}-data:/var/lib/odoo"),
+                            format!("{}:/mnt/extra-addons", addons_volume(name)),
+                            format!("{PANEL_VOLUME}:{PANEL_MOUNT}:ro"),
+                        ]),
+                        self.config.odoo_memory_mb,
+                        self.config.odoo_cpus,
+                    )),
                     ..Default::default()
                 },
             )
             .await?;
+        Ok(())
+    }
+
+    /// Makes the Odoo container again with today's settings (data stays in its volumes), and starts
+    /// it only if asked.
+    pub async fn recreate_odoo(
+        &self,
+        name: &str,
+        odoo_version: &str,
+        db_password: &str,
+        admin_password: &str,
+        panel_secret: &str,
+        start: bool,
+    ) -> Result<(), bollard::errors::Error> {
+        let app = odoo_name(name);
         self.docker
-            .start_container(&app, None::<StartContainerOptions<String>>)
+            .stop_container(&app, Some(StopContainerOptions { t: 30 }))
+            .await
+            .ok();
+        self.docker
+            .remove_container(
+                &app,
+                Some(RemoveContainerOptions {
+                    force: true,
+                    ..Default::default()
+                }),
+            )
             .await?;
+        self.create_odoo_container(name, odoo_version, db_password, admin_password, panel_secret)
+            .await?;
+        if start {
+            self.start_odoo(name).await?;
+        }
         Ok(())
     }
 
@@ -569,20 +609,7 @@ impl Orchestrator {
             self.install_panel_addon(name).await?;
             return Ok(false);
         }
-        self.docker
-            .stop_container(&app, Some(StopContainerOptions { t: 30 }))
-            .await
-            .ok();
-        self.docker
-            .remove_container(
-                &app,
-                Some(RemoveContainerOptions {
-                    force: true,
-                    ..Default::default()
-                }),
-            )
-            .await?;
-        self.create_odoo_container(name, odoo_version, db_password, admin_password, panel_secret)
+        self.recreate_odoo(name, odoo_version, db_password, admin_password, panel_secret, true)
             .await?;
         Ok(true)
     }
@@ -631,6 +658,8 @@ impl Orchestrator {
                 .state
                 .and_then(|s| s.status)
                 .map(|s| s.to_string())
+                // A container made and never started is, for the user, simply switched off.
+                .map(|s| if s == "created" { "exited".into() } else { s })
                 .unwrap_or_else(|| "unknown".into()),
             Err(_) => "missing".into(),
         }
