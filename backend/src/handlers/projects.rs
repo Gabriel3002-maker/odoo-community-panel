@@ -1,16 +1,16 @@
 use super::{
     instances::{
-        ensure_idle, owned, panel_secret, random_secret, remove_environment, start_database_job, valid_name,
-        NewDatabase,
+        ensure_idle, panel_secret, random_secret, remove_environment, start_database_job, valid_name, NewDatabase,
     },
     repo::{repos_of, start_deploy, valid_branch},
 };
 use crate::{
+    access::{self, Action},
     auth::AuthUser,
     branches,
     error::AppError,
     github,
-    models::{build, deployment, instance, project, repo, user},
+    models::{build, deployment, instance, project, project_member, repo, user},
     AppState,
 };
 use axum::{
@@ -23,14 +23,6 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, time::Duration};
 use uuid::Uuid;
-
-pub async fn owned_project(s: &AppState, user: Uuid, id: Uuid) -> Result<project::Model, AppError> {
-    project::Entity::find_by_id(id)
-        .filter(project::Column::UserId.eq(user))
-        .one(&s.db)
-        .await?
-        .ok_or(AppError::NotFound)
-}
 
 async fn envs_of(s: &AppState, project_id: Uuid) -> Result<Vec<instance::Model>, AppError> {
     Ok(instance::Entity::find()
@@ -61,6 +53,13 @@ pub async fn create_project(
     AuthUser(user): AuthUser,
     Json(req): Json<NewProject>,
 ) -> Result<Json<Value>, AppError> {
+    let may_create = user::Entity::find_by_id(user)
+        .one(&s.db)
+        .await?
+        .is_some_and(|u| u.can_create);
+    if !may_create {
+        return Err(AppError::Forbidden("tu cuenta no puede crear proyectos".into()));
+    }
     let name = req.name.trim().to_lowercase();
     if !valid_name(&name) {
         return Err(AppError::BadRequest(
@@ -109,6 +108,7 @@ pub async fn create_project(
 
     let (db_password, admin_password) = (random_secret(), random_secret());
     let env_id = Uuid::new_v4();
+    let project_id = Uuid::new_v4();
     let url = s
         .orchestrator
         .create_instance(
@@ -117,19 +117,21 @@ pub async fn create_project(
             &db_password,
             &admin_password,
             &panel_secret(&s, env_id),
+            project_id,
         )
         .await
         .map_err(|e| {
             let (o, n) = (s.orchestrator.clone(), name.clone());
             tokio::spawn(async move {
                 o.delete_instance(&n).await.ok();
+                o.remove_project_network(project_id).await;
             });
             AppError::from(e)
         })?;
 
     let now = chrono::Utc::now();
     let proj = project::ActiveModel {
-        id: Set(Uuid::new_v4()),
+        id: Set(project_id),
         user_id: Set(user),
         name: Set(name.clone()),
         odoo_version: Set(version.clone()),
@@ -151,6 +153,15 @@ pub async fn create_project(
         db_password: Set(db_password),
         admin_password: Set(admin_password.clone()),
         created_at: Set(now),
+        created_by: Set(Some(user)),
+    }
+    .insert(&s.db)
+    .await?;
+    project_member::ActiveModel {
+        project_id: Set(proj.id),
+        user_id: Set(user),
+        role: Set("lead".into()),
+        created_at: Set(now),
     }
     .insert(&s.db)
     .await?;
@@ -164,27 +175,28 @@ pub async fn create_project(
 }
 
 pub async fn list_projects(State(s): State<AppState>, AuthUser(user): AuthUser) -> Result<Json<Vec<Value>>, AppError> {
-    let projects = project::Entity::find()
-        .filter(project::Column::UserId.eq(user))
-        .order_by_asc(project::Column::CreatedAt)
-        .all(&s.db)
-        .await?;
+    let mut projects = access::projects_of(&s, user).await?;
+    projects.sort_by_key(|p| p.created_at);
+    let ids: Vec<Uuid> = projects.iter().map(|p| p.id).collect();
     let envs = instance::Entity::find()
-        .filter(instance::Column::UserId.eq(user))
+        .filter(instance::Column::ProjectId.is_in(ids))
         .all(&s.db)
         .await?;
-    Ok(Json(
-        projects
+    let mut out = Vec::new();
+    for p in &projects {
+        let Some(role) = access::role_in(&s, user, p.id).await? else {
+            continue;
+        };
+        let mine: Vec<&instance::Model> = envs
             .iter()
-            .map(|p| {
-                let mine: Vec<&instance::Model> = envs.iter().filter(|e| e.project_id == p.id).collect();
-                json!({
-                    "id": p.id, "name": p.name, "odoo_version": p.odoo_version,
-                    "created_at": p.created_at, "environments": mine,
-                })
-            })
-            .collect(),
-    ))
+            .filter(|e| e.project_id == p.id && access::allows(role, Action::View, &e.stage))
+            .collect();
+        out.push(json!({
+            "id": p.id, "name": p.name, "odoo_version": p.odoo_version,
+            "created_at": p.created_at, "role": role.name(), "environments": mine,
+        }));
+    }
+    Ok(Json(out))
 }
 
 pub async fn get_project(
@@ -192,8 +204,12 @@ pub async fn get_project(
     AuthUser(user): AuthUser,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Value>, AppError> {
-    let proj = owned_project(&s, user, id).await?;
-    let envs = envs_of(&s, id).await?;
+    let (proj, role) = access::project(&s, user, id, Action::View).await?;
+    let envs: Vec<instance::Model> = envs_of(&s, id)
+        .await?
+        .into_iter()
+        .filter(|e| access::allows(role, Action::View, &e.stage))
+        .collect();
     let statuses = join_all(envs.iter().map(|e| async {
         if e.status == "running" {
             s.orchestrator.status(&e.name).await
@@ -226,7 +242,9 @@ pub async fn get_project(
         v["last_build"] = json!(last_status);
         environments.push(v);
     }
-    Ok(Json(json!({ "project": proj, "environments": environments })))
+    Ok(Json(
+        json!({ "project": proj, "role": role.name(), "environments": environments }),
+    ))
 }
 
 pub async fn delete_project(
@@ -234,7 +252,7 @@ pub async fn delete_project(
     AuthUser(user): AuthUser,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Value>, AppError> {
-    let proj = owned_project(&s, user, id).await?;
+    let (proj, _) = access::project(&s, user, id, Action::Manage).await?;
     let envs = envs_of(&s, id).await?;
     for e in &envs {
         ensure_idle(&s, e).await?;
@@ -247,6 +265,7 @@ pub async fn delete_project(
         .exec(&s.db)
         .await?;
     crate::offsite::forget_project(&s, id).await?;
+    s.orchestrator.remove_project_network(id).await;
     proj.delete(&s.db).await?;
     Ok(Json(json!({ "deleted": true })))
 }
@@ -256,7 +275,7 @@ pub async fn list_project_builds(
     AuthUser(user): AuthUser,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Vec<build::Model>>, AppError> {
-    owned_project(&s, user, id).await?;
+    access::project(&s, user, id, Action::Logs).await?;
     let ids: Vec<Uuid> = envs_of(&s, id).await?.into_iter().map(|e| e.id).collect();
     let items = build::Entity::find()
         .filter(build::Column::InstanceId.is_in(ids))
@@ -273,7 +292,7 @@ pub async fn list_branches(
     AuthUser(user): AuthUser,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Vec<Value>>, AppError> {
-    owned_project(&s, user, id).await?;
+    access::project(&s, user, id, Action::CreateDev).await?;
     let repos = repos_of(&s, id).await?;
     if repos.is_empty() {
         return Err(AppError::BadRequest("primero enlaza un repositorio".into()));
@@ -382,7 +401,12 @@ pub async fn create_environment(
     Path(id): Path<Uuid>,
     Json(req): Json<NewEnvironment>,
 ) -> Result<Json<instance::Model>, AppError> {
-    let proj = owned_project(&s, user, id).await?;
+    let needed = if req.stage == "staging" {
+        Action::Manage
+    } else {
+        Action::CreateDev
+    };
+    let (proj, _) = access::project(&s, user, id, needed).await?;
     if !["staging", "development"].contains(&req.stage.as_str()) {
         return Err(AppError::BadRequest("stage debe ser staging o development".into()));
     }
@@ -417,7 +441,7 @@ pub async fn create_environment(
     let env = instance::ActiveModel {
         quick_update: Set(false),
         id: Set(Uuid::new_v4()),
-        user_id: Set(user),
+        user_id: Set(proj.user_id),
         project_id: Set(proj.id),
         stage: Set(req.stage),
         branch: Set(branch),
@@ -428,6 +452,7 @@ pub async fn create_environment(
         db_password: Set(random_secret()),
         admin_password: Set(random_secret()),
         created_at: Set(chrono::Utc::now()),
+        created_by: Set(Some(user)),
     }
     .insert(&s.db)
     .await?;
@@ -545,6 +570,7 @@ async fn provision_task(st: AppState, env: instance::Model, source: Option<insta
                 &env.db_password,
                 &env.admin_password,
                 &panel_secret(&st, env.id),
+                env.project_id,
             )
             .await
             .map_err(|e| format!("error creando contenedores: {e}"))?;
@@ -590,7 +616,7 @@ pub async fn refresh_environment(
     AuthUser(user): AuthUser,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Value>, AppError> {
-    let env = owned(&s, user, id).await?;
+    let env = access::env(&s, user, id, Action::Develop).await?;
     if env.stage != "staging" {
         return Err(AppError::BadRequest(
             "solo un entorno de staging se puede refrescar desde produccion".into(),

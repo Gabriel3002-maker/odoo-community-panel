@@ -313,6 +313,7 @@ mod backup;
 pub mod exec;
 pub mod git;
 mod limits;
+mod networks;
 mod offsite;
 mod proxy;
 mod upgrade;
@@ -387,6 +388,8 @@ git rev-parse HEAD"#;
 pub struct Orchestrator {
     docker: Docker,
     config: Config,
+    /// Held while a project's network is being made.
+    network_lock: std::sync::Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Orchestrator {
@@ -394,6 +397,7 @@ impl Orchestrator {
         Ok(Self {
             docker: Docker::connect_with_local_defaults()?,
             config,
+            network_lock: Default::default(),
         })
     }
 
@@ -436,9 +440,9 @@ impl Orchestrator {
         Ok(())
     }
 
-    fn host_config(&self, binds: Vec<String>) -> HostConfig {
+    fn host_config(&self, network: &str, binds: Vec<String>) -> HostConfig {
         HostConfig {
-            network_mode: Some(self.config.docker_network.clone()),
+            network_mode: Some(network.to_string()),
             binds: Some(binds),
             restart_policy: Some(RestartPolicy {
                 name: Some(RestartPolicyNameEnum::UNLESS_STOPPED),
@@ -455,8 +459,9 @@ impl Orchestrator {
         db_password: &str,
         admin_password: &str,
         panel_secret: &str,
+        project: uuid::Uuid,
     ) -> Result<String, bollard::errors::Error> {
-        self.ensure_network().await?;
+        let network = self.ensure_project_network(project).await?;
         let odoo_image = format!("odoo:{odoo_version}");
         self.ensure_image(&self.config.postgres_image).await?;
         self.ensure_image(&odoo_image).await?;
@@ -477,7 +482,7 @@ impl Orchestrator {
                         format!("POSTGRES_PASSWORD={db_password}"),
                     ]),
                     host_config: Some(self.limited(
-                        self.host_config(vec![format!("{db}-data:/var/lib/postgresql/data")]),
+                        self.host_config(&network, vec![format!("{db}-data:/var/lib/postgresql/data")]),
                         self.config.db_memory_mb,
                         0.0,
                     )),
@@ -505,6 +510,8 @@ impl Orchestrator {
         panel_secret: &str,
     ) -> Result<(), bollard::errors::Error> {
         self.install_panel_addon(name).await?;
+        // Always where its database is.
+        let network = self.network_of(name).await?;
         let odoo_image = format!("odoo:{odoo_version}");
         let db = db_name(name);
         let app = odoo_name(name);
@@ -517,7 +524,7 @@ impl Orchestrator {
                 format!("traefik.http.services.{app}.loadbalancer.server.port"),
                 "8069".to_string(),
             ),
-            ("traefik.docker.network".to_string(), self.config.docker_network.clone()),
+            ("traefik.docker.network".to_string(), network.clone()),
             ("odoo-community.instance".to_string(), name.to_string()),
         ]
         .into_iter()
@@ -546,11 +553,14 @@ impl Orchestrator {
                     entrypoint: Some(vec!["/bin/sh".into(), "-c".into(), ODOO_START_SCRIPT.into()]),
                     labels: Some(labels),
                     host_config: Some(self.limited(
-                        self.host_config(vec![
-                            format!("{app}-data:/var/lib/odoo"),
-                            format!("{}:/mnt/extra-addons", addons_volume(name)),
-                            format!("{PANEL_VOLUME}:{PANEL_MOUNT}:ro"),
-                        ]),
+                        self.host_config(
+                            &network,
+                            vec![
+                                format!("{app}-data:/var/lib/odoo"),
+                                format!("{}:/mnt/extra-addons", addons_volume(name)),
+                                format!("{PANEL_VOLUME}:{PANEL_MOUNT}:ro"),
+                            ],
+                        ),
                         self.config.odoo_memory_mb,
                         self.config.odoo_cpus,
                     )),
@@ -651,7 +661,8 @@ impl Orchestrator {
         } else {
             "--without-demo=all"
         };
-        self.run_helper(
+        self.run_in_env(
+            name,
             &format!("odoo-{name}-createdb-{short}"),
             &format!("odoo:{odoo_version}"),
             vec![
@@ -743,7 +754,7 @@ impl Orchestrator {
             .ok();
     }
 
-    /// Runs a throwaway container to completion on the platform network.
+    /// Runs a throwaway container to completion, away from every environment.
     /// Returns (exit code, logs); exit 124 means it hit `timeout` and was killed.
     async fn run_helper(
         &self,
@@ -755,6 +766,23 @@ impl Orchestrator {
         timeout: Duration,
     ) -> Result<(i64, String), bollard::errors::Error> {
         self.run_helper_as(None, container, image, env, script, binds, timeout)
+            .await
+    }
+
+    /// Same as `run_helper`, on the network of environment `env_name` so it reaches its database.
+    #[allow(clippy::too_many_arguments)]
+    async fn run_in_env(
+        &self,
+        env_name: &str,
+        container: &str,
+        image: &str,
+        env: Vec<String>,
+        script: &str,
+        binds: Vec<String>,
+        timeout: Duration,
+    ) -> Result<(i64, String), bollard::errors::Error> {
+        let network = self.network_of(env_name).await?;
+        self.run_container(Some(network), None, container, image, env, script, binds, timeout)
             .await
     }
 
@@ -770,7 +798,22 @@ impl Orchestrator {
         binds: Vec<String>,
         timeout: Duration,
     ) -> Result<(i64, String), bollard::errors::Error> {
-        self.ensure_network().await?;
+        self.run_container(None, user, container, image, env, script, binds, timeout)
+            .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn run_container(
+        &self,
+        network: Option<String>,
+        user: Option<&str>,
+        container: &str,
+        image: &str,
+        env: Vec<String>,
+        script: &str,
+        binds: Vec<String>,
+        timeout: Duration,
+    ) -> Result<(i64, String), bollard::errors::Error> {
         self.ensure_image(image).await?;
         self.docker
             .create_container(
@@ -784,7 +827,7 @@ impl Orchestrator {
                     env: Some(env),
                     entrypoint: Some(vec!["/bin/sh".into(), "-c".into(), script.to_string()]),
                     host_config: Some(HostConfig {
-                        network_mode: Some(self.config.docker_network.clone()),
+                        network_mode: network,
                         binds: Some(binds),
                         ..Default::default()
                     }),
@@ -858,7 +901,7 @@ impl Orchestrator {
         timeout: Duration,
     ) -> Result<(i64, String), bollard::errors::Error> {
         let image = format!("odoo:{odoo_version}");
-        self.ensure_network().await?;
+        let network = self.network_of(name).await?;
         self.ensure_image(&image).await?;
         self.ensure_image(&self.config.postgres_image).await?;
 
@@ -886,7 +929,7 @@ impl Orchestrator {
                             format!("POSTGRES_PASSWORD={pw}"),
                         ]),
                         host_config: Some(HostConfig {
-                            network_mode: Some(self.config.docker_network.clone()),
+                            network_mode: Some(network.clone()),
                             tmpfs: Some(HashMap::from([(
                                 "/var/lib/postgresql/data".to_string(),
                                 "rw".to_string(),
@@ -908,7 +951,8 @@ impl Orchestrator {
         }
 
         let result = self
-            .run_helper(
+            .run_in_env(
+                name,
                 &format!("odoo-{name}-build-{short}"),
                 &image,
                 vec![
@@ -943,7 +987,8 @@ impl Orchestrator {
         dst_pw: &str,
     ) -> Result<(i64, String), bollard::errors::Error> {
         let short = uuid::Uuid::new_v4().simple().to_string()[..8].to_string();
-        self.run_helper(
+        self.run_in_env(
+            dst,
             &format!("odoo-{dst}-copy-{short}"),
             &self.config.postgres_image.clone(),
             vec![
@@ -971,7 +1016,8 @@ impl Orchestrator {
         dbs: &[String],
     ) -> Result<(i64, String), bollard::errors::Error> {
         let short = uuid::Uuid::new_v4().simple().to_string()[..8].to_string();
-        self.run_helper(
+        self.run_in_env(
+            name,
             &format!("odoo-{name}-neutralize-{short}"),
             &format!("odoo:{odoo_version}"),
             vec![
@@ -1017,7 +1063,8 @@ impl Orchestrator {
         mode: &str,
     ) -> Result<(i64, String), bollard::errors::Error> {
         let short = uuid::Uuid::new_v4().simple().to_string()[..8].to_string();
-        self.run_helper(
+        self.run_in_env(
+            name,
             &format!("odoo-{name}-upgrade-{short}"),
             &format!("odoo:{odoo_version}"),
             vec![

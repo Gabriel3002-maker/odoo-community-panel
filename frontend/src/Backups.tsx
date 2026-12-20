@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, Backup, BackupSchedule, Environment, Storage } from "./api";
 import CloudStorage from "./CloudStorage";
+import { can, Role } from "./access";
 
 interface Props {
   env: Environment;
   projectId: string;
+  role: Role;
   onStarted: (targetId: string) => void;
   onError: (err: unknown) => void;
 }
@@ -20,7 +22,10 @@ const every = (hours: number) =>
 // What is kept: everything of the last 24 hours, then 7 days, 4 weeks and 3 months (about 13 more).
 const kept = (hours: number) => (hours >= 24 ? 14 : Math.ceil(24 / hours) + 13);
 
-export default function Backups({ env, projectId, onStarted, onError }: Props) {
+export default function Backups({ env, projectId, role, onStarted, onError }: Props) {
+  const lead = role === "lead";
+  const mayRestore = can(role, "restore", env.stage);
+  const mayDelete = can(role, "develop", env.stage);
   const [items, setItems] = useState<Backup[] | undefined>(undefined);
   const [envs, setEnvs] = useState<Environment[]>([]);
   const [targets, setTargets] = useState<Record<string, string>>({});
@@ -35,8 +40,9 @@ export default function Backups({ env, projectId, onStarted, onError }: Props) {
       const [b, p, s, sc] = await Promise.all([
         api.backups(env.id),
         api.project(projectId),
-        api.storage(projectId),
-        api.backupSchedule(env.id),
+        // Cloud storage and the schedule belong to whoever runs the project.
+        lead ? api.storage(projectId) : Promise.resolve(null),
+        can(role, "logs", env.stage) ? api.backupSchedule(env.id) : Promise.resolve(null),
       ]);
       setItems(b);
       setEnvs(p.environments);
@@ -45,7 +51,7 @@ export default function Backups({ env, projectId, onStarted, onError }: Props) {
     } catch (err) {
       onError(err);
     }
-  }, [env.id, projectId, onError]);
+  }, [env.id, env.stage, projectId, role, lead, onError]);
 
   useEffect(() => {
     load();
@@ -156,29 +162,34 @@ export default function Backups({ env, projectId, onStarted, onError }: Props) {
             <div className="row">
               {b.status === "success" && (
                 <>
-                  <span className="muted">Restaurar en</span>
-                  <select value={targets[b.id] ?? env.id} onChange={(e) => setTargets({ ...targets, [b.id]: e.target.value })}>
-                    {envs
-                      .filter((e) => e.status === "running")
-                      .map((e) => (
-                        <option key={e.id} value={e.id}>
-                          {e.branch} ({e.stage})
-                        </option>
-                      ))}
-                  </select>
-                  <button disabled={busy} onClick={() => restore(b)}>
-                    Restaurar
-                  </button>
+                  {mayRestore && (
+                    <>
+                      <span className="muted">Restaurar en</span>
+                      <select value={targets[b.id] ?? env.id} onChange={(e) => setTargets({ ...targets, [b.id]: e.target.value })}>
+                        {envs
+                          .filter((e) => e.status === "running" && can(role, "restore", e.stage))
+                          .map((e) => (
+                            <option key={e.id} value={e.id}>
+                              {e.branch} ({e.stage})
+                            </option>
+                          ))}
+                      </select>
+                      <button disabled={busy} onClick={() => restore(b)}>
+                        Restaurar
+                      </button>
+                    </>
+                  )}
                   <button className="secondary" disabled={busy} onClick={() => guarded(() => api.downloadBackup(env.id, b.id, maxZip))}>
                     Descargar
                   </button>
-                  {storage && (b.remote_status === "" || b.remote_status === "failed") && (
+                  {lead && storage && (b.remote_status === "" || b.remote_status === "failed") && (
                     <button className="secondary" disabled={busy} onClick={() => guarded(() => api.uploadBackup(env.id, b.id))}>
                       Subir a la nube
                     </button>
                   )}
                 </>
               )}
+              {mayDelete && (
               <button
                 className="link"
                 disabled={busy}
@@ -189,12 +200,13 @@ export default function Backups({ env, projectId, onStarted, onError }: Props) {
               >
                 Eliminar
               </button>
+              )}
             </div>
           )}
         </div>
       ))}
     </div>
-    <CloudStorage projectId={projectId} storage={storage} onChange={load} onError={onError} />
+    {lead && <CloudStorage projectId={projectId} storage={storage} onChange={load} onError={onError} />}
     </>
   );
 }

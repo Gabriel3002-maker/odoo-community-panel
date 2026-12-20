@@ -1,10 +1,10 @@
 //! Full job logs and the plain-text report ("ver mas") of a build or deployment.
 
+use crate::access::{self, Action};
 use crate::{
     auth::AuthUser,
     builds::{is_error_line, is_log_start},
     error::AppError,
-    handlers::instances::owned,
     models::{build, deployment, full_log},
     AppState,
 };
@@ -80,7 +80,7 @@ pub async fn report(
     AuthUser(user): AuthUser,
     Path((id, job_id)): Path<(Uuid, Uuid)>,
 ) -> Result<String, AppError> {
-    let env = owned(&s, user, id).await?;
+    let env = access::env(&s, user, id, Action::Logs).await?;
     let full = full_log::Entity::find_by_id(job_id)
         .filter(full_log::Column::InstanceId.eq(env.id))
         .one(&s.db)

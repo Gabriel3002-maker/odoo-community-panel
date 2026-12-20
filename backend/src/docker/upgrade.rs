@@ -134,6 +134,7 @@ impl Orchestrator {
         }
 
         self.ensure_image(&self.config.postgres_image).await?;
+        let network = self.network_of(name).await?;
         let result = async {
             self.docker
                 .create_container(
@@ -149,7 +150,7 @@ impl Orchestrator {
                             format!("POSTGRES_PASSWORD={pw}"),
                         ]),
                         host_config: Some(HostConfig {
-                            network_mode: Some(self.config.docker_network.clone()),
+                            network_mode: Some(network.clone()),
                             ..Default::default()
                         }),
                         ..Default::default()
@@ -161,7 +162,8 @@ impl Orchestrator {
                 .await?;
 
             let (code, out) = self
-                .run_helper(
+                .run_in_env(
+                    name,
                     &format!("odoo-{name}-upg-copy-{short}"),
                     &self.config.postgres_image.clone(),
                     vec![
@@ -182,7 +184,8 @@ impl Orchestrator {
             }
 
             let (code, out) = self
-                .run_helper(
+                .run_in_env(
+                    name,
                     &format!("odoo-{name}-upg-run-{short}"),
                     &format!("odoo:{version}"),
                     vec![

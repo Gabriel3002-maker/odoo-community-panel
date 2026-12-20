@@ -1,9 +1,10 @@
 //! Downloading backups and keeping a copy of them in the user's cloud storage.
 
+use crate::access::{self, Action};
 use crate::{
     auth::AuthUser,
     error::AppError,
-    handlers::instances::{owned, random_secret},
+    handlers::instances::random_secret,
     models::{backup, instance, project, storage},
     AppState,
 };
@@ -156,20 +157,12 @@ fn slug(text: &str) -> String {
         .collect()
 }
 
-async fn owned_project(s: &AppState, user: Uuid, id: Uuid) -> Result<project::Model, AppError> {
-    project::Entity::find_by_id(id)
-        .filter(project::Column::UserId.eq(user))
-        .one(&s.db)
-        .await?
-        .ok_or(AppError::NotFound)
-}
-
 pub async fn get_storage(
     State(s): State<AppState>,
     AuthUser(user): AuthUser,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Option<storage::Model>>, AppError> {
-    owned_project(&s, user, id).await?;
+    access::project(&s, user, id, Action::Manage).await?;
     Ok(Json(storage::Entity::find_by_id(id).one(&s.db).await?))
 }
 
@@ -185,7 +178,7 @@ pub async fn put_storage(
     Path(id): Path<Uuid>,
     Json(req): Json<NewStorage>,
 ) -> Result<Json<storage::Model>, AppError> {
-    owned_project(&s, user, id).await?;
+    access::project(&s, user, id, Action::Manage).await?;
     if req.config.len() > 16_000 {
         return Err(AppError::BadRequest("configuracion demasiado larga".into()));
     }
@@ -254,7 +247,7 @@ pub async fn delete_storage(
     AuthUser(user): AuthUser,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Value>, AppError> {
-    owned_project(&s, user, id).await?;
+    access::project(&s, user, id, Action::Manage).await?;
     forget_project(&s, id).await?;
     Ok(Json(json!({ "deleted": true })))
 }
@@ -357,7 +350,7 @@ pub async fn upload_now(
     AuthUser(user): AuthUser,
     Path((id, backup_id)): Path<(Uuid, Uuid)>,
 ) -> Result<Json<Value>, AppError> {
-    let env = owned(&s, user, id).await?;
+    let env = access::env(&s, user, id, Action::Backup).await?;
     finished(&s, env.id, backup_id).await?;
     if !upload(&s, &env, backup_id).await? {
         return Err(AppError::BadRequest(
@@ -373,12 +366,12 @@ pub async fn download_ticket(
     AuthUser(user): AuthUser,
     Path((id, backup_id)): Path<(Uuid, Uuid)>,
 ) -> Result<Json<Value>, AppError> {
-    let env = owned(&s, user, id).await?;
+    let env = access::env(&s, user, id, Action::Backup).await?;
     finished(&s, env.id, backup_id).await?;
     let ticket = random_secret();
     let mut tickets = s.tickets.lock().unwrap();
-    tickets.retain(|_, (_, at)| at.elapsed() < TICKET_LIFE);
-    tickets.insert(ticket.clone(), (backup_id, Instant::now()));
+    tickets.retain(|_, (_, _, at)| at.elapsed() < TICKET_LIFE);
+    tickets.insert(ticket.clone(), (backup_id, user, Instant::now()));
     Ok(Json(json!({ "ticket": ticket })))
 }
 
@@ -395,19 +388,16 @@ pub async fn download(
     Path((id, backup_id)): Path<(Uuid, Uuid)>,
     Query(q): Query<Ticket>,
 ) -> Result<Response, AppError> {
-    let valid = s
+    let asked_by = s
         .tickets
         .lock()
         .unwrap()
         .remove(&q.ticket)
-        .is_some_and(|(backup, at)| backup == backup_id && at.elapsed() < TICKET_LIFE);
-    if !valid {
-        return Err(AppError::Unauthorized);
-    }
-    let env = instance::Entity::find_by_id(id)
-        .one(&s.db)
-        .await?
-        .ok_or(AppError::NotFound)?;
+        .filter(|(backup, _, at)| *backup == backup_id && at.elapsed() < TICKET_LIFE)
+        .map(|(_, user, _)| user)
+        .ok_or(AppError::Unauthorized)?;
+    // Whoever asked may have lost access since.
+    let env = access::env(&s, asked_by, id, Action::Backup).await?;
     let b = finished(&s, env.id, backup_id).await?;
     let stream = s
         .orchestrator

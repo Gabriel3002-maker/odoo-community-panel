@@ -84,7 +84,8 @@ for f in "$DIR"/*.dump; do
   psql -h "$HOST" -U odoo -d "$tmp" -v ON_ERROR_STOP=1 -Atc "select name from ir_module_module where state in ('installed','to upgrade') order by 1" > /tmp/have
   # This image's grep treats an empty pattern file as "match everything".
   missing=""
-  if [ -s /tmp/blocked ]; then missing=$(grep -Fx -f /tmp/blocked /tmp/have | paste -sd' ' -); fi
+  # grep finding nothing is the good case; with set -e and pipefail it would end the script.
+  if [ -s /tmp/blocked ]; then missing=$(grep -Fx -f /tmp/blocked /tmp/have | paste -sd' ' - || true); fi
   if [ -n "$missing" ]; then echo "INCOMPATIBLE $missing"; exit 8; fi
   rm -rf "/data/filestore/$tmp"
   mkdir "/data/filestore/$tmp"
@@ -114,7 +115,8 @@ impl Orchestrator {
         mounts: Vec<String>,
     ) -> Result<(i64, String), bollard::errors::Error> {
         let short = Uuid::new_v4().simple().to_string()[..8].to_string();
-        self.run_helper(
+        self.run_in_env(
+            name,
             &format!("odoo-{name}-backup-{short}"),
             &self.config.postgres_image.clone(),
             [

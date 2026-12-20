@@ -43,7 +43,7 @@ impl Failures {
 
 static FAILURES: LazyLock<Mutex<Failures>> = LazyLock::new(Default::default);
 
-fn normalize(email: &str, password: &str) -> Result<String, AppError> {
+pub(crate) fn normalize(email: &str, password: &str) -> Result<String, AppError> {
     let email = email.trim().to_lowercase();
     if !email.contains('@') || password.len() < 8 {
         return Err(AppError::BadRequest("email invalido o password < 8 caracteres".into()));
@@ -55,12 +55,22 @@ fn hash(password: &str) -> Result<String, AppError> {
     bcrypt::hash(password, bcrypt::DEFAULT_COST).map_err(|e| AppError::Internal(e.to_string()))
 }
 
-async fn insert(db: &DatabaseConnection, email: String, password: &str) -> Result<user::Model, AppError> {
+/// Makes an account. The panel's first one runs it; `can_create` says whether it may start projects.
+pub(crate) async fn insert_user(
+    db: &DatabaseConnection,
+    email: String,
+    password: &str,
+    can_create: bool,
+) -> Result<user::Model, AppError> {
+    let first = user::Entity::find().one(db).await?.is_none();
     let row = user::ActiveModel {
         id: Set(Uuid::new_v4()),
         email: Set(email),
         password_hash: Set(hash(password)?),
         created_at: Set(chrono::Utc::now()),
+        is_admin: Set(first),
+        can_create: Set(can_create),
+        disabled: Set(false),
     };
     Ok(row.insert(db).await?)
 }
@@ -92,7 +102,7 @@ pub async fn create_user(
             Ok("contrasena cambiada")
         }
         None => {
-            insert(db, email, password).await?;
+            insert_user(db, email, password, true).await?;
             Ok("usuario creado")
         }
     }
@@ -113,7 +123,7 @@ pub async fn register(State(s): State<AppState>, Json(c): Json<Credentials>) -> 
     {
         return Err(AppError::Conflict("el email ya esta registrado".into()));
     }
-    let u = insert(&s.db, email, &c.password).await?;
+    let u = insert_user(&s.db, email, &c.password, true).await?;
     let token = create_token(u.id, &s.config.jwt_secret)?;
     Ok(Json(json!({ "token": token, "user": u })))
 }
@@ -136,13 +146,23 @@ pub async fn login(
         .filter(user::Column::Email.eq(&email))
         .one(&s.db)
         .await?;
-    let Some(u) = found.filter(|u| bcrypt::verify(&c.password, &u.password_hash).unwrap_or(false)) else {
+    let Some(u) = found.filter(|u| !u.disabled && bcrypt::verify(&c.password, &u.password_hash).unwrap_or(false))
+    else {
         FAILURES.lock().unwrap().record(&key, Instant::now());
         return Err(AppError::Unauthorized);
     };
     FAILURES.lock().unwrap().0.remove(&key);
     let token = create_token(u.id, &s.config.jwt_secret)?;
     Ok(Json(json!({ "token": token, "user": u })))
+}
+
+/// Who is signed in and what they may do at the panel level.
+pub async fn me(State(s): State<AppState>, AuthUser(user_id): AuthUser) -> Result<Json<Value>, AppError> {
+    let u = user::Entity::find_by_id(user_id)
+        .one(&s.db)
+        .await?
+        .ok_or(AppError::Unauthorized)?;
+    Ok(Json(json!({ "user": u })))
 }
 
 #[derive(Deserialize)]

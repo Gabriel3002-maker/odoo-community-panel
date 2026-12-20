@@ -3,10 +3,11 @@
 //! environment (deploy, build, backup...) or the environment having just been started; the panel
 //! does not stop anything it cannot be sure about, so without the proxy's log nothing is switched off.
 
+use crate::access::{self, Action};
 use crate::{
     auth::AuthUser,
     error::AppError,
-    handlers::instances::{ensure_idle, owned},
+    handlers::instances::ensure_idle,
     models::{backup, build, deployment, idle_setting, instance},
     AppState,
 };
@@ -166,7 +167,7 @@ pub async fn get_setting(
     AuthUser(user): AuthUser,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Value>, AppError> {
-    let env = owned(&s, user, id).await?;
+    let env = access::env(&s, user, id, Action::Logs).await?;
     Ok(Json(json!({
         "hours": hours_of(&s, env.id).await?,
         "choices": CHOICES,
@@ -186,7 +187,7 @@ pub async fn set_setting(
     Path(id): Path<Uuid>,
     Json(body): Json<Setting>,
 ) -> Result<Json<Value>, AppError> {
-    let env = owned(&s, user, id).await?;
+    let env = access::env(&s, user, id, Action::Develop).await?;
     if env.stage == "production" {
         return Err(AppError::BadRequest("produccion nunca se apaga sola".into()));
     }

@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, Environment, Project, Stage, UnauthorizedError } from "./api";
+import { api, Environment, Me, Project, Stage, UnauthorizedError } from "./api";
+import { can, Role } from "./access";
+import Team from "./Team";
 import BranchPicker from "./BranchPicker";
 import BuildsBoard from "./BuildsBoard";
 import EnvPane from "./EnvPane";
@@ -24,7 +26,9 @@ export default function ProjectView({ projectId, onBack, onLogout }: Props) {
   const [project, setProject] = useState<Project | undefined>(undefined);
   const [envs, setEnvs] = useState<Environment[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
-  const [tab, setTab] = useState<"branches" | "builds" | "settings">("branches");
+  const [role, setRole] = useState<Role>("consultant");
+  const [me, setMe] = useState<Me | undefined>(undefined);
+  const [tab, setTab] = useState<"branches" | "builds" | "team" | "settings">("branches");
   const [filter, setFilter] = useState("");
   const [adding, setAdding] = useState<Exclude<Stage, "production"> | null>(null);
   const [error, setError] = useState("");
@@ -41,6 +45,7 @@ export default function ProjectView({ projectId, onBack, onLogout }: Props) {
     try {
       const r = await api.project(projectId);
       setProject(r.project);
+      setRole(r.role);
       setEnvs(r.environments);
       setSelected((cur) => cur ?? r.environments.find((e) => e.stage === "production")?.id ?? null);
     } catch (err) {
@@ -50,6 +55,7 @@ export default function ProjectView({ projectId, onBack, onLogout }: Props) {
 
   useEffect(() => {
     load();
+    api.me().then(setMe).catch(() => {});
   }, [load]);
 
   // An error belongs to the screen where it happened.
@@ -74,11 +80,13 @@ export default function ProjectView({ projectId, onBack, onLogout }: Props) {
         <span className="crumb">/</span>
         <b>{project?.name ?? "..."}</b>
         <nav className="tabs-top">
-          {(["branches", "builds", "settings"] as const).map((t) => (
-            <button key={t} className={tab === t ? "active" : ""} onClick={() => setTab(t)}>
-              {t === "branches" ? "Branches" : t === "builds" ? "Builds" : "Settings"}
-            </button>
-          ))}
+          {(["branches", "builds", "team", "settings"] as const)
+            .filter((t) => (t === "builds" ? can(role, "logs", "") : t === "team" || t === "settings" ? role === "lead" : true))
+            .map((t) => (
+              <button key={t} className={tab === t ? "active" : ""} onClick={() => setTab(t)}>
+                {t === "branches" ? "Branches" : t === "builds" ? "Builds" : t === "team" ? "Equipo" : "Settings"}
+              </button>
+            ))}
         </nav>
         <span className="spacer" />
         <button className="link light" onClick={onLogout}>
@@ -108,7 +116,7 @@ export default function ProjectView({ projectId, onBack, onLogout }: Props) {
               <div key={stage}>
                 <div className="stage-head">
                   <span>{label}</span>
-                  {stage !== "production" && (
+                  {stage !== "production" && can(role, stage === "staging" ? "manage" : "createDev", "") && (
                     <button className="plus" title="Nuevo entorno" onClick={() => setAdding(stage)}>
                       +
                     </button>
@@ -161,6 +169,7 @@ export default function ProjectView({ projectId, onBack, onLogout }: Props) {
                 key={current.id}
                 env={current}
                 projectId={projectId}
+                role={role}
                 onChanged={load}
                 onDeleted={() => {
                   setSelected(null);
@@ -175,9 +184,15 @@ export default function ProjectView({ projectId, onBack, onLogout }: Props) {
         </div>
       )}
 
+      {tab === "team" && role === "lead" && (
+        <div className="container">
+          <Team projectId={projectId} admin={!!me?.is_admin} onError={fail} />
+        </div>
+      )}
+
       {tab === "builds" && <BuildsBoard projectId={projectId} envs={envs} onError={fail} />}
 
-      {tab === "settings" && project && (
+      {tab === "settings" && project && role === "lead" && (
         <div className="container">
           <ReposSettings projectId={projectId} onError={fail} />
           <div className="card">

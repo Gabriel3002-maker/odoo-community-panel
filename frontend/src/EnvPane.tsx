@@ -10,6 +10,7 @@ import IdleStop from "./IdleStop";
 import Icon from "./icons";
 import LogActions from "./LogActions";
 import { api, Build, Deployment, Environment, Repo } from "./api";
+import { can, Role } from "./access";
 
 // The code editor is large: it is only downloaded when its tab is opened.
 const Editor = lazy(() => import("./Editor"));
@@ -17,6 +18,7 @@ const Editor = lazy(() => import("./Editor"));
 interface Props {
   env: Environment;
   projectId: string;
+  role: Role;
   onChanged: () => void;
   onDeleted: () => void;
   onError: (err: unknown) => void;
@@ -25,8 +27,22 @@ interface Props {
 type Tab = "history" | "shell" | "editor" | "monitor" | "logs" | "settings" | "backups" | "upgrade";
 const TABS: Tab[] = ["history", "shell", "editor", "monitor", "logs", "backups", "upgrade", "settings"];
 
-export default function EnvPane({ env, projectId, onChanged, onDeleted, onError }: Props) {
-  const [tab, setTab] = useState<Tab>("history");
+export default function EnvPane({ env, projectId, role, onChanged, onDeleted, onError }: Props) {
+  const allowed = (a: Parameters<typeof can>[1]) => can(role, a, env.stage);
+  // What each tab needs; the server enforces it, this only keeps out what would fail.
+  const needs: Record<Tab, Parameters<typeof can>[1]> = {
+    history: "logs",
+    shell: "develop",
+    editor: "develop",
+    monitor: "logs",
+    logs: "logs",
+    backups: "backup",
+    upgrade: "develop",
+    settings: "develop",
+  };
+  const tabs = TABS.filter((t) => allowed(needs[t]));
+  const [chosen, setTab] = useState<Tab | null>(null);
+  const tab: Tab = chosen && tabs.includes(chosen) ? chosen : (tabs[0] ?? "history");
   const [builds, setBuilds] = useState<Build[]>([]);
   const [deps, setDeps] = useState<Deployment[]>([]);
   const [repos, setRepos] = useState<Repo[]>([]);
@@ -38,6 +54,8 @@ export default function EnvPane({ env, projectId, onChanged, onDeleted, onError 
   const status = env.live_status ?? env.status;
 
   const load = useCallback(async () => {
+    // A consultant has no history to read.
+    if (!can(role, "logs", env.stage)) return;
     try {
       const [b, d, r] = await Promise.all([api.builds(env.id), api.deployments(env.id), api.repos(projectId)]);
       setBuilds(b);
@@ -46,7 +64,7 @@ export default function EnvPane({ env, projectId, onChanged, onDeleted, onError 
     } catch (err) {
       onError(err);
     }
-  }, [env.id, projectId, onError]);
+  }, [env.id, env.stage, projectId, role, onError]);
 
   // Also reloads as soon as the branch list notices that a build started or ended.
   useEffect(() => {
@@ -137,19 +155,36 @@ export default function EnvPane({ env, projectId, onChanged, onDeleted, onError 
             </div>
           )}
         </div>
-        {running ? (
-          <button className="connect" onClick={connect}>
-            Connect <Icon name="external" />
-          </button>
+        {allowed("connect") ? (
+          running ? (
+            <button className="connect" onClick={connect}>
+              Connect <Icon name="external" />
+            </button>
+          ) : (
+            <span className="connect off">Connect</span>
+          )
         ) : (
-          <span className="connect off">Connect</span>
+          running && (
+            <a className="connect" href={env.url} target="_blank" rel="noreferrer">
+              Abrir Odoo <Icon name="external" />
+            </a>
+          )
+        )}
+        {!running && allowed("start") && !allowed("develop") && (
+          <button
+            className="connect"
+            disabled={busy || status === "provisioning" || status === "failed"}
+            onClick={() => guarded(() => api.start(env.id))}
+          >
+            Iniciar
+          </button>
         )}
       </header>
 
       <BranchNotice env={env} />
 
       <nav className="tabs">
-        {TABS.map((t) => (
+        {tabs.map((t) => (
           <button key={t} className={tab === t ? "active" : ""} onClick={() => setTab(t)}>
             <Icon name={t} />
             {t[0].toUpperCase() + t.slice(1)}
@@ -199,6 +234,7 @@ export default function EnvPane({ env, projectId, onChanged, onDeleted, onError 
         <Backups
           env={env}
           projectId={projectId}
+          role={role}
           onStarted={(targetId) => {
             // The restore shows up in the history of the environment it writes to.
             if (targetId === env.id) setTab("history");
@@ -315,7 +351,7 @@ export default function EnvPane({ env, projectId, onChanged, onDeleted, onError 
             {env.stage === "staging" && " · copia de produccion con correos y crons desactivados (neutralizada)."}
           </p>
           </section>
-          {env.stage !== "production" && (
+          {env.stage !== "production" && allowed("deleteEnv") && (
             <section className="card danger-zone">
               <h3>Zona peligrosa</h3>
               <p className="muted">Borra este entorno con su base de datos, archivos y respaldos.</p>

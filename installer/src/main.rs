@@ -3,6 +3,7 @@
 mod cloudflare;
 mod dbbackup;
 mod docker;
+mod firewall;
 mod plan;
 mod web;
 
@@ -679,6 +680,7 @@ pub(crate) fn install(args: &Args, update: bool) -> Result<(), String> {
         say("Crea tu usuario con: odoo-panel-install crear-usuario --email tu@correo.com");
     }
     dbbackup::schedule(&args.dir);
+    firewall::protect_host();
     say!("\nListo: {}", s.panel_url());
     Ok(())
 }

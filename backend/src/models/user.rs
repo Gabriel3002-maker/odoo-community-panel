@@ -11,6 +11,11 @@ pub struct Model {
     #[serde(skip)]
     pub password_hash: String,
     pub created_at: DateTimeUtc,
+    /// Runs the panel: sees every project and can switch accounts off.
+    pub is_admin: bool,
+    /// May start projects of their own. People invited to a project may not.
+    pub can_create: bool,
+    pub disabled: bool,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

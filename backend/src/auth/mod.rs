@@ -1,6 +1,7 @@
-use crate::{error::AppError, AppState};
+use crate::{error::AppError, models::user, AppState};
 use axum::{async_trait, extract::FromRequestParts, http::request::Parts};
 use jsonwebtoken::{decode, encode, DecodingKey, EncodingKey, Header, Validation};
+use sea_orm::EntityTrait;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -39,6 +40,13 @@ impl FromRequestParts<AppState> for AuthUser {
             &Validation::default(),
         )
         .map_err(|_| AppError::Unauthorized)?;
+        let active = user::Entity::find_by_id(data.claims.sub)
+            .one(&state.db)
+            .await?
+            .is_some_and(|u| !u.disabled);
+        if !active {
+            return Err(AppError::Unauthorized);
+        }
         Ok(AuthUser(data.claims.sub))
     }
 }

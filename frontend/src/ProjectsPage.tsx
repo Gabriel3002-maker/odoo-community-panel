@@ -1,5 +1,7 @@
 import { FormEvent, useCallback, useEffect, useState } from "react";
-import { api, ProjectSummary, UnauthorizedError } from "./api";
+import { api, Me, ProjectSummary, UnauthorizedError } from "./api";
+import { ROLE_LABEL } from "./access";
+import Accounts from "./Accounts";
 import ChangePassword from "./ChangePassword";
 import Icon from "./icons";
 
@@ -10,6 +12,7 @@ interface Props {
 
 export default function ProjectsPage({ onOpen, onLogout }: Props) {
   const [projects, setProjects] = useState<ProjectSummary[] | undefined>(undefined);
+  const [me, setMe] = useState<Me | undefined>(undefined);
   const [name, setName] = useState("");
   const [version, setVersion] = useState("17.0");
   const [branch, setBranch] = useState("main");
@@ -29,7 +32,9 @@ export default function ProjectsPage({ onOpen, onLogout }: Props) {
 
   const load = useCallback(async () => {
     try {
-      setProjects(await api.projects());
+      const [list, who] = await Promise.all([api.projects(), api.me()]);
+      setProjects(list);
+      setMe(who);
     } catch (err) {
       fail(err);
     }
@@ -82,6 +87,7 @@ export default function ProjectsPage({ onOpen, onLogout }: Props) {
             </button>
           </div>
         )}
+        {me?.can_create && (
         <form className="card create" onSubmit={create}>
           <h3>Nuevo proyecto</h3>
           <input
@@ -119,8 +125,9 @@ export default function ProjectsPage({ onOpen, onLogout }: Props) {
           />
           <button disabled={busy}>{busy ? "Creando (puede tardar)..." : "Crear proyecto"}</button>
         </form>
+        )}
         {projects === undefined && <p className="muted">Cargando...</p>}
-        {projects?.length === 0 && <p className="muted">Aun no tienes proyectos.</p>}
+        {projects?.length === 0 && <p className="muted">Aun no estas en ningun proyecto.</p>}
         <div className="project-grid">
           {projects?.map((p) => (
             <button key={p.id} className="project" onClick={() => onOpen(p.id)}>
@@ -130,6 +137,7 @@ export default function ProjectsPage({ onOpen, onLogout }: Props) {
                 </span>
                 <b>{p.name}</b>
                 <span className="chip">Odoo {p.odoo_version}</span>
+                <span className="chip">{ROLE_LABEL[p.role]}</span>
               </span>
               <span className="project-envs">
                 {p.environments.map((e) => (
@@ -141,6 +149,7 @@ export default function ProjectsPage({ onOpen, onLogout }: Props) {
             </button>
           ))}
         </div>
+        {me?.is_admin && <Accounts onError={fail} />}
       </div>
     </>
   );

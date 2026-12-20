@@ -11,6 +11,7 @@ use std::{
 use tower_http::trace::TraceLayer;
 use uuid::Uuid;
 
+mod access;
 mod auth;
 mod backups;
 mod branches;
@@ -32,14 +33,18 @@ mod watcher;
 use config::Config;
 use docker::Orchestrator;
 
+/// Ticket -> (what it opens, who asked for it, when).
+type Tickets = HashMap<String, (Uuid, Uuid, std::time::Instant)>;
+
 #[derive(Clone)]
 pub struct AppState {
     pub db: DatabaseConnection,
     pub config: Config,
     pub orchestrator: Orchestrator,
     locks: Arc<Mutex<HashMap<Uuid, Arc<tokio::sync::Mutex<()>>>>>,
-    /// Single-use tickets (shell: environment id; download: backup id) and when they were issued.
-    pub tickets: Arc<Mutex<HashMap<String, (Uuid, std::time::Instant)>>>,
+    /// Single-use tickets: what they open (shell: environment id; download: backup id), who asked
+    /// for them and when. Access is checked again when one is used.
+    pub tickets: Arc<Mutex<Tickets>>,
 }
 
 impl AppState {
@@ -126,6 +131,25 @@ async fn main() -> anyhow::Result<()> {
         .route("/instances/:id/report/:job_id", get(reports::report))
         .route("/projects/:id/branches", get(handlers::projects::list_branches))
         .route("/auth/register", post(handlers::auth::register))
+        .route("/auth/me", get(handlers::auth::me))
+        .route(
+            "/projects/:id/members",
+            get(handlers::team::list_members).post(handlers::team::add_member),
+        )
+        .route(
+            "/projects/:id/members/:user_id",
+            axum::routing::put(handlers::team::change_role).delete(handlers::team::remove_member),
+        )
+        .route("/projects/:id/invites", post(handlers::team::create_invite))
+        .route(
+            "/projects/:id/invites/:invite_id",
+            axum::routing::delete(handlers::team::revoke_invite),
+        )
+        .route("/invites/:token", get(handlers::team::show_invite))
+        .route("/invites/:token/join", post(handlers::team::accept_new))
+        .route("/invites/:token/accept", post(handlers::team::accept_existing))
+        .route("/users", get(handlers::team::list_users))
+        .route("/users/:id/disabled", axum::routing::put(handlers::team::set_disabled))
         .route("/auth/login", post(handlers::auth::login))
         .route("/auth/password", axum::routing::put(handlers::auth::change_password))
         .route(

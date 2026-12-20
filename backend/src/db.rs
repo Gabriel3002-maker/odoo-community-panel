@@ -1,8 +1,8 @@
 use crate::{
     config::Config,
     models::{
-        backup, backup_schedule, build, deployment, full_log, idle_setting, instance, project, repo, storage, user,
-        watch,
+        backup, backup_schedule, build, deployment, full_log, idle_setting, instance, invite, project, project_member,
+        repo, storage, user, watch,
     },
 };
 use sea_orm::{
@@ -60,6 +60,8 @@ pub async fn init(config: &Config) -> anyhow::Result<DatabaseConnection> {
         schema.create_table_from_entity(storage::Entity),
         schema.create_table_from_entity(backup_schedule::Entity),
         schema.create_table_from_entity(idle_setting::Entity),
+        schema.create_table_from_entity(project_member::Entity),
+        schema.create_table_from_entity(invite::Entity),
     ];
     for t in tables.iter_mut() {
         db.execute(backend.build(t.if_not_exists())).await?;
@@ -91,6 +93,15 @@ pub async fn init(config: &Config) -> anyhow::Result<DatabaseConnection> {
            (SELECT r.branch FROM repos r WHERE r.project_id = i.id ORDER BY r.created_at LIMIT 1), 'main') \
            WHERE i.project_id IS NULL",
         "UPDATE instances SET project_id = id WHERE project_id IS NULL",
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS is_admin boolean NOT NULL DEFAULT false",
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS can_create boolean NOT NULL DEFAULT true",
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS disabled boolean NOT NULL DEFAULT false",
+        "ALTER TABLE instances ADD COLUMN IF NOT EXISTS created_by uuid",
+        // The panel's first account runs it; whoever made a project leads it.
+        "UPDATE users SET is_admin = true WHERE id = (SELECT id FROM users ORDER BY created_at LIMIT 1) \
+           AND NOT EXISTS (SELECT 1 FROM users WHERE is_admin)",
+        "INSERT INTO project_members (project_id, user_id, role, created_at) \
+           SELECT id, user_id, 'lead', now() FROM projects ON CONFLICT DO NOTHING",
     ] {
         db.execute_unprepared(sql).await?;
     }

@@ -1,8 +1,6 @@
-use super::{
-    instances::{owned, random_secret},
-    projects::owned_project,
-};
+use super::instances::random_secret;
 use crate::{
+    access::{self, Action, Role},
     auth::AuthUser,
     branches, builds,
     docker::{addons_volume, GitCheckout},
@@ -115,8 +113,24 @@ pub async fn list_repos(
     AuthUser(user): AuthUser,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Vec<Value>>, AppError> {
-    owned_project(&s, user, id).await?;
-    Ok(Json(repos_of(&s, id).await?.iter().map(|r| repo_json(&s, r)).collect()))
+    let (_, role) = access::project(&s, user, id, Action::CreateDev).await?;
+    let repos = repos_of(&s, id).await?;
+    Ok(Json(
+        repos
+            .iter()
+            .map(|r| {
+                let mut v = repo_json(&s, r);
+                // The webhook secret is for whoever sets the repository up.
+                if role != Role::Lead {
+                    if let Some(o) = v.as_object_mut() {
+                        o.remove("webhook_secret");
+                        o.remove("webhook_url");
+                    }
+                }
+                v
+            })
+            .collect(),
+    ))
 }
 
 pub async fn add_repo(
@@ -125,7 +139,7 @@ pub async fn add_repo(
     Path(id): Path<Uuid>,
     Json(req): Json<AddRepo>,
 ) -> Result<Json<Value>, AppError> {
-    owned_project(&s, user, id).await?;
+    access::project(&s, user, id, Action::Manage).await?;
     let (clone_url, dir) = parse_repo(&req.repo_url)?;
     let branch = checked_branch(req.branch)?.unwrap_or_else(|| "main".into());
     // Single-module repos are installed in a folder named after the repo, so names must be unique.
@@ -156,7 +170,7 @@ pub async fn update_repo(
     Path((id, repo_id)): Path<(Uuid, Uuid)>,
     Json(req): Json<UpdateRepo>,
 ) -> Result<Json<Value>, AppError> {
-    owned_project(&s, user, id).await?;
+    access::project(&s, user, id, Action::Manage).await?;
     let existing = repo_of(&s, id, repo_id).await?;
     let branch = checked_branch(req.branch)?;
     let mut m: repo::ActiveModel = existing.clone().into();
@@ -178,7 +192,7 @@ pub async fn delete_repo(
     AuthUser(user): AuthUser,
     Path((id, repo_id)): Path<(Uuid, Uuid)>,
 ) -> Result<Json<Value>, AppError> {
-    owned_project(&s, user, id).await?;
+    access::project(&s, user, id, Action::Manage).await?;
     repo_of(&s, id, repo_id).await?;
     repo::Entity::delete_by_id(repo_id).exec(&s.db).await?;
     Ok(Json(json!({ "deleted": true })))
@@ -388,7 +402,7 @@ pub async fn deploy(
     Path(id): Path<Uuid>,
     body: Option<Json<DeployRequest>>,
 ) -> Result<Json<deployment::Model>, AppError> {
-    let inst = owned(&s, user, id).await?;
+    let inst = access::env(&s, user, id, Action::Develop).await?;
     let repos = match body.and_then(|Json(b)| b.repo_id) {
         Some(rid) => vec![repo_of(&s, inst.project_id, rid).await?],
         None => repos_of(&s, inst.project_id).await?,
@@ -401,7 +415,7 @@ pub async fn deployments(
     AuthUser(user): AuthUser,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Vec<deployment::Model>>, AppError> {
-    owned(&s, user, id).await?;
+    access::env(&s, user, id, Action::Logs).await?;
     let items = deployment::Entity::find()
         .filter(deployment::Column::InstanceId.eq(id))
         .order_by_desc(deployment::Column::CreatedAt)

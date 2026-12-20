@@ -1,11 +1,12 @@
 //! Backups: on demand, daily for production, and restore into any environment of the project.
 //! Each job is also a deployment row, so nothing else touches the environment meanwhile.
 
+use crate::access::{self, Action};
 use crate::{
     auth::AuthUser,
     error::AppError,
     handlers::{
-        instances::{ensure_idle, owned},
+        instances::ensure_idle,
         repo::{parse_repo, repos_of},
     },
     models::{backup, backup_schedule, deployment, instance},
@@ -298,7 +299,7 @@ pub async fn get_schedule(
     AuthUser(user): AuthUser,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Value>, AppError> {
-    let env = owned(&s, user, id).await?;
+    let env = access::env(&s, user, id, Action::Logs).await?;
     Ok(Json(
         json!({ "hours": hours_of(&s, env.id).await?, "choices": CHOICES, "applies": env.stage == "production" }),
     ))
@@ -315,7 +316,7 @@ pub async fn set_schedule(
     Path(id): Path<Uuid>,
     Json(body): Json<Schedule>,
 ) -> Result<Json<Value>, AppError> {
-    let env = owned(&s, user, id).await?;
+    let env = access::env(&s, user, id, Action::Develop).await?;
     if env.stage != "production" {
         return Err(AppError::BadRequest(
             "los respaldos automaticos son solo del entorno de produccion".into(),
@@ -346,7 +347,7 @@ pub async fn list(
     AuthUser(user): AuthUser,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Vec<backup::Model>>, AppError> {
-    let env = owned(&s, user, id).await?;
+    let env = access::env(&s, user, id, Action::Backup).await?;
     let items = backup::Entity::find()
         .filter(backup::Column::InstanceId.eq(env.id))
         .order_by_desc(backup::Column::CreatedAt)
@@ -360,7 +361,7 @@ pub async fn create(
     AuthUser(user): AuthUser,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Value>, AppError> {
-    let env = owned(&s, user, id).await?;
+    let env = access::env(&s, user, id, Action::Backup).await?;
     if env.status != "running" || s.orchestrator.status(&env.name).await != "running" {
         return Err(AppError::BadRequest("el entorno no esta en ejecucion".into()));
     }
@@ -381,7 +382,7 @@ pub async fn delete(
     AuthUser(user): AuthUser,
     Path((id, backup_id)): Path<(Uuid, Uuid)>,
 ) -> Result<Json<Value>, AppError> {
-    let env = owned(&s, user, id).await?;
+    let env = access::env(&s, user, id, Action::Develop).await?;
     let b = owned_backup(&s, &env, backup_id).await?;
     if b.status == "running" {
         return Err(AppError::Conflict("el respaldo todavia se esta haciendo".into()));
@@ -410,12 +411,12 @@ pub async fn restore(
     Path((id, backup_id)): Path<(Uuid, Uuid)>,
     Json(req): Json<Restore>,
 ) -> Result<Json<Value>, AppError> {
-    let source = owned(&s, user, id).await?;
+    let source = access::env(&s, user, id, Action::Backup).await?;
     let b = owned_backup(&s, &source, backup_id).await?;
     if b.status != "success" {
         return Err(AppError::BadRequest("ese respaldo no esta completo".into()));
     }
-    let target = owned(&s, user, req.target_id).await?;
+    let target = access::env(&s, user, req.target_id, Action::Restore).await?;
     if target.project_id != source.project_id {
         return Err(AppError::BadRequest("solo a un entorno del mismo proyecto".into()));
     }

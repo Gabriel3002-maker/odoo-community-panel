@@ -1,4 +1,5 @@
 use super::repo::{parse_repo, repos_of};
+use crate::access::{self, Action};
 use crate::{
     auth::AuthUser,
     error::AppError,
@@ -198,7 +199,7 @@ pub async fn add_modules(
     AuthUser(user): AuthUser,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Value>, AppError> {
-    let env = owned(&s, user, id).await?;
+    let env = access::env(&s, user, id, Action::Develop).await?;
     if env.status != "running" {
         return Err(AppError::BadRequest("el entorno no esta en ejecucion".into()));
     }
@@ -224,7 +225,7 @@ pub async fn create_database(
     Json(req): Json<NewDatabase>,
 ) -> Result<Json<Value>, AppError> {
     req.validate()?;
-    let env = owned(&s, user, id).await?;
+    let env = access::env(&s, user, id, Action::Develop).await?;
     if env.status != "running" {
         return Err(AppError::BadRequest("el entorno no esta en ejecucion".into()));
     }
@@ -238,7 +239,7 @@ pub async fn connect(
     AuthUser(user): AuthUser,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Value>, AppError> {
-    let env = owned(&s, user, id).await?;
+    let env = access::env(&s, user, id, Action::Connect).await?;
     if env.status != "running" || s.orchestrator.status(&env.name).await != "running" {
         return Err(AppError::BadRequest("el entorno no esta en ejecucion".into()));
     }
@@ -277,7 +278,7 @@ pub async fn set_mode(
     Path(id): Path<Uuid>,
     Json(req): Json<Mode>,
 ) -> Result<Json<Value>, AppError> {
-    let env = owned(&s, user, id).await?;
+    let env = access::env(&s, user, id, Action::Develop).await?;
     let update = instance::ActiveModel {
         id: Set(env.id),
         quick_update: Set(req.quick_update),
@@ -295,20 +296,12 @@ pub(crate) fn valid_name(n: &str) -> bool {
         && !n.ends_with('-')
 }
 
-pub async fn owned(s: &AppState, user: Uuid, id: Uuid) -> Result<instance::Model, AppError> {
-    instance::Entity::find_by_id(id)
-        .filter(instance::Column::UserId.eq(user))
-        .one(&s.db)
-        .await?
-        .ok_or(AppError::NotFound)
-}
-
 pub async fn get(
     State(s): State<AppState>,
     AuthUser(user): AuthUser,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Value>, AppError> {
-    let inst = owned(&s, user, id).await?;
+    let inst = access::env(&s, user, id, Action::View).await?;
     let status = if inst.status == "running" {
         s.orchestrator.status(&inst.name).await
     } else {
@@ -333,7 +326,7 @@ pub async fn start(
     AuthUser(user): AuthUser,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Value>, AppError> {
-    let inst = owned(&s, user, id).await?;
+    let inst = access::env(&s, user, id, Action::Start).await?;
     require_ready(&inst)?;
     s.orchestrator.start(&inst.name).await?;
     Ok(Json(json!({ "status": "running" })))
@@ -344,7 +337,7 @@ pub async fn stop(
     AuthUser(user): AuthUser,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Value>, AppError> {
-    let inst = owned(&s, user, id).await?;
+    let inst = access::env(&s, user, id, Action::Develop).await?;
     require_ready(&inst)?;
     s.orchestrator.stop(&inst.name).await?;
     Ok(Json(json!({ "status": "exited" })))
@@ -402,7 +395,7 @@ pub async fn delete(
     AuthUser(user): AuthUser,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Value>, AppError> {
-    let inst = owned(&s, user, id).await?;
+    let inst = access::env(&s, user, id, Action::DeleteEnv).await?;
     if inst.stage == "production" {
         return Err(AppError::BadRequest(
             "el entorno de produccion se elimina junto con el proyecto".into(),
@@ -424,6 +417,6 @@ pub async fn logs(
     Path(id): Path<Uuid>,
     Query(q): Query<LogsQuery>,
 ) -> Result<String, AppError> {
-    let inst = owned(&s, user, id).await?;
+    let inst = access::env(&s, user, id, Action::Logs).await?;
     Ok(s.orchestrator.logs(&inst.name, q.tail.unwrap_or(200).min(2000)).await?)
 }

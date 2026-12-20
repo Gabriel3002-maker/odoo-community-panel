@@ -1,11 +1,12 @@
 //! Monitor, shell and code editor of one environment.
 
+use crate::access::{self, Action};
 use crate::{
     auth::AuthUser,
     docker::{exec::Shell, git::Commit},
     error::AppError,
     handlers::{
-        instances::{ensure_idle, owned},
+        instances::ensure_idle,
         repo::{parse_repo, repos_of},
     },
     models::{deployment, instance, user},
@@ -36,7 +37,7 @@ fn docker_error(e: bollard::errors::Error) -> AppError {
 }
 
 async fn running(s: &AppState, user: Uuid, id: Uuid) -> Result<instance::Model, AppError> {
-    let env = owned(s, user, id).await?;
+    let env = access::env(s, user, id, Action::Develop).await?;
     if s.orchestrator.status(&env.name).await != "running" {
         return Err(AppError::BadRequest("el entorno no esta en ejecucion".into()));
     }
@@ -50,7 +51,7 @@ pub async fn stats(
     AuthUser(user): AuthUser,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Value>, AppError> {
-    let env = owned(&s, user, id).await?;
+    let env = access::env(&s, user, id, Action::Logs).await?;
     let o = &s.orchestrator;
     const PROBE: &str = r#"du -sk /var/lib/odoo/filestore 2>/dev/null | cut -f1 || true
 echo ---
@@ -91,8 +92,8 @@ pub async fn shell_ticket(
     let env = running(&s, user, id).await?;
     let ticket = crate::handlers::instances::random_secret();
     let mut tickets = s.tickets.lock().unwrap();
-    tickets.retain(|_, (_, at)| at.elapsed() < Duration::from_secs(30));
-    tickets.insert(ticket.clone(), (env.id, Instant::now()));
+    tickets.retain(|_, (_, _, at)| at.elapsed() < Duration::from_secs(30));
+    tickets.insert(ticket.clone(), (env.id, user, Instant::now()));
     Ok(Json(json!({ "ticket": ticket })))
 }
 
@@ -107,25 +108,21 @@ pub async fn shell(
     Query(q): Query<Ticket>,
     ws: WebSocketUpgrade,
 ) -> Result<Response, AppError> {
-    let valid = s
+    let asked_by = s
         .tickets
         .lock()
         .unwrap()
         .remove(&q.ticket)
-        .is_some_and(|(env, at)| env == id && at.elapsed() < Duration::from_secs(30));
-    if !valid {
-        return Err(AppError::Unauthorized);
-    }
-    let env = instance::Entity::find_by_id(id)
-        .one(&s.db)
-        .await?
-        .ok_or(AppError::NotFound)?;
+        .filter(|(env, _, at)| *env == id && at.elapsed() < Duration::from_secs(30))
+        .map(|(_, user, _)| user)
+        .ok_or(AppError::Unauthorized)?;
+    let env = access::env(&s, asked_by, id, Action::Develop).await?;
     let shell = s
         .orchestrator
         .open_shell(&env.name, &env.db_password)
         .await
         .map_err(docker_error)?;
-    Ok(ws.on_upgrade(move |socket| terminal(s, socket, shell)))
+    Ok(ws.on_upgrade(move |socket| terminal(s, socket, shell, asked_by, id)))
 }
 
 /// From the browser: `{"i": "typed text"}` or `{"r": [cols, rows]}`.
@@ -135,11 +132,19 @@ struct Input {
     r: Option<(u16, u16)>,
 }
 
-async fn terminal(s: AppState, mut socket: WebSocket, mut shell: Shell) {
+/// How often an open terminal checks that its user may still be there.
+const RECHECK: Duration = Duration::from_secs(15);
+
+async fn terminal(s: AppState, mut socket: WebSocket, mut shell: Shell, user: Uuid, env_id: Uuid) {
     let idle = Duration::from_secs(30 * 60);
     let mut deadline = tokio::time::Instant::now() + idle;
+    let mut recheck = tokio::time::interval(RECHECK);
     loop {
         tokio::select! {
+            _ = recheck.tick() => {
+                // Taken off the project or switched off: the terminal closes, it does not linger.
+                if access::env(&s, user, env_id, Action::Develop).await.is_err() { break; }
+            },
             out = shell.output.next() => match out {
                 Some(Ok(chunk)) => {
                     if socket.send(Message::Binary(chunk.into_bytes().to_vec())).await.is_err() { break; }

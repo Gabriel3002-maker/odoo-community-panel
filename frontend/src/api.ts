@@ -1,3 +1,5 @@
+import type { Role } from "./access";
+
 export type Stage = "production" | "staging" | "development";
 
 export interface Environment {
@@ -25,6 +27,36 @@ export interface Project {
 
 export interface ProjectSummary extends Project {
   environments: Environment[];
+  role: Role;
+}
+
+export interface Me {
+  id: string;
+  email: string;
+  is_admin: boolean;
+  can_create: boolean;
+}
+
+export interface Member {
+  user_id: string;
+  email: string | null;
+  role: Role;
+  owner: boolean;
+  since: string;
+}
+
+export interface Invite {
+  id: string;
+  role: Role;
+  expires_at: string;
+}
+
+export interface Account {
+  id: string;
+  email: string;
+  is_admin: boolean;
+  disabled: boolean;
+  projects: number;
 }
 
 export interface Repo {
@@ -164,6 +196,27 @@ export const api = {
   login: (email: string, password: string) => post<{ token: string }>("/auth/login", { email, password }),
   register: (email: string, password: string) => post<{ token: string }>("/auth/register", { email, password }),
 
+  me: async () => (await json<{ user: Me }>("/auth/me")).user,
+  members: (projectId: string) =>
+    json<{ members: Member[]; invites: Invite[] }>(`/projects/${projectId}/members`),
+  addMember: (projectId: string, email: string, role: Role) =>
+    post(`/projects/${projectId}/members`, { email, role }),
+  changeRole: (projectId: string, userId: string, role: Role) =>
+    json(`/projects/${projectId}/members/${userId}`, { method: "PUT", body: JSON.stringify({ role }) }),
+  removeMember: (projectId: string, userId: string) =>
+    json(`/projects/${projectId}/members/${userId}`, { method: "DELETE" }),
+  createInvite: (projectId: string, role: Role) =>
+    post<{ token: string; expires_at: string }>(`/projects/${projectId}/invites`, { role }),
+  revokeInvite: (projectId: string, inviteId: string) =>
+    json(`/projects/${projectId}/invites/${inviteId}`, { method: "DELETE" }),
+  invite: (token: string) => json<{ project: string; role: Role }>(`/invites/${token}`),
+  joinWithAccount: (token: string, email: string, password: string) =>
+    post<{ token: string }>(`/invites/${token}/join`, { email, password }),
+  acceptInvite: (token: string) => post<{ project: string }>(`/invites/${token}/accept`),
+  accounts: () => json<Account[]>("/users"),
+  setDisabled: (id: string, disabled: boolean) =>
+    json(`/users/${id}/disabled`, { method: "PUT", body: JSON.stringify({ disabled }) }),
+
   changePassword: (current: string, next: string) =>
     json("/auth/password", { method: "PUT", body: JSON.stringify({ current, new: next }) }),
 
@@ -176,7 +229,7 @@ export const api = {
       admin_email: email,
       admin_login_password: password,
     }),
-  project: (id: string) => json<{ project: Project; environments: Environment[] }>(`/projects/${id}`),
+  project: (id: string) => json<{ project: Project; role: Role; environments: Environment[] }>(`/projects/${id}`),
   deleteProject: (id: string) => json(`/projects/${id}`, { method: "DELETE" }),
   projectBuilds: (id: string) => json<Build[]>(`/projects/${id}/builds`),
   branches: (projectId: string) => json<{ name: string; repos: string[] }[]>(`/projects/${projectId}/branches`),

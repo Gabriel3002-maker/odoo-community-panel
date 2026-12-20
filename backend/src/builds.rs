@@ -1,11 +1,9 @@
+use crate::access::{self, Action};
 use crate::{
     auth::AuthUser,
     docker::GitCheckout,
     error::AppError,
-    handlers::{
-        instances::owned,
-        repo::{parse_repo, repo_of, repos_of, start_deploy, valid_branch},
-    },
+    handlers::repo::{parse_repo, repo_of, repos_of, start_deploy, valid_branch},
     models::{build, deployment, instance, repo},
     AppState,
 };
@@ -517,7 +515,7 @@ pub async fn create_build(
     Path(id): Path<Uuid>,
     body: Option<Json<NewBuild>>,
 ) -> Result<Json<build::Model>, AppError> {
-    let inst = owned(&s, user, id).await?;
+    let inst = access::env(&s, user, id, Action::Develop).await?;
     let repos = repos_of(&s, inst.project_id).await?;
     let req = body.map(|Json(b)| b).unwrap_or_default();
     let branch = req.branch.map(|b| b.trim().to_string()).filter(|b| !b.is_empty());
@@ -547,7 +545,7 @@ pub async fn list_builds(
     AuthUser(user): AuthUser,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Vec<build::Model>>, AppError> {
-    owned(&s, user, id).await?;
+    access::env(&s, user, id, Action::Logs).await?;
     let items = build::Entity::find()
         .filter(build::Column::InstanceId.eq(id))
         .order_by_desc(build::Column::CreatedAt)

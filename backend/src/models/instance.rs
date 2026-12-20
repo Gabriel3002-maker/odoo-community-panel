@@ -24,6 +24,8 @@ pub struct Model {
     #[serde(skip)]
     pub admin_password: String,
     pub created_at: DateTimeUtc,
+    /// Who made it; `user_id` stays the project's owner.
+    pub created_by: Option<Uuid>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
