@@ -485,6 +485,7 @@ async fn run_build_task(
 
     crate::reports::save(&st.db, build_id, inst.id, &log).await;
 
+    let failed_note = (!analysis.ok).then(|| analysis.summary.clone());
     let done = build::ActiveModel {
         id: Set(build_id),
         status: Set(if analysis.ok { "success" } else { "failed" }.into()),
@@ -499,6 +500,9 @@ async fn run_build_task(
     };
     if let Err(e) = done.update(&st.db).await {
         log::error!("no se pudo guardar el build {build_id}: {e}");
+    }
+    if let Some(note) = failed_note {
+        crate::mail::failure(&st, &inst, "un build", note);
     }
 }
 

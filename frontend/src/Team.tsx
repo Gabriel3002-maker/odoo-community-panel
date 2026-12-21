@@ -23,6 +23,11 @@ export default function Team({ projectId, admin, onError }: Props) {
   const [email, setEmail] = useState("");
   const [role, setRole] = useState<Role>("developer");
   const [link, setLink] = useState("");
+  const [mail, setMail] = useState(false);
+  const [emails, setEmails] = useState("");
+  const [sent, setSent] = useState<{ email: string; status: "sent" | "error"; message?: string }[] | undefined>(
+    undefined,
+  );
   const [busy, setBusy] = useState(false);
   const roles: Role[] = admin ? ["lead", ...WORKING] : WORKING;
 
@@ -31,6 +36,7 @@ export default function Team({ projectId, admin, onError }: Props) {
       const r = await api.members(projectId);
       setMembers(r.members);
       setInvites(r.invites);
+      setMail(r.mail);
     } catch (err) {
       onError(err);
     }
@@ -57,6 +63,20 @@ export default function Team({ projectId, admin, onError }: Props) {
     guarded(async () => {
       await api.addMember(projectId, email.trim(), role);
       setEmail("");
+    });
+  };
+
+  const inviteMany = (e: FormEvent) => {
+    e.preventDefault();
+    const list = emails
+      .split(/[\s,;]+/)
+      .map((x) => x.trim())
+      .filter(Boolean);
+    guarded(async () => {
+      const r = await api.inviteByEmail(projectId, list, role);
+      setSent(r.results);
+      // What could not be sent stays in the box to fix or retry.
+      setEmails(r.results.filter((x) => x.status === "error").map((x) => x.email).join("\n"));
     });
   };
 
@@ -89,6 +109,31 @@ export default function Team({ projectId, admin, onError }: Props) {
           <button className="link" onClick={() => navigator.clipboard?.writeText(link)}>
             Copiar
           </button>
+        </div>
+      )}
+      {mail ? (
+        <form onSubmit={inviteMany}>
+          <textarea
+            rows={3}
+            placeholder={`Invitar por correo: pega varias direcciones (una por línea o separadas por comas) y se enviará un enlace a cada una como ${ROLE_LABEL[role].toLowerCase()}`}
+            value={emails}
+            onChange={(e) => setEmails(e.target.value)}
+          />
+          <button disabled={busy || !emails.trim()}>Enviar invitaciones</button>
+        </form>
+      ) : (
+        <p className="muted">
+          Para enviar invitaciones por correo, el administrador del panel debe configurar el correo (SMTP).
+        </p>
+      )}
+      {sent && (
+        <div className="notice">
+          {sent.map((r) => (
+            <div key={r.email} className={r.status === "sent" ? "" : "error"}>
+              {r.status === "sent" ? "Enviada a" : "No se pudo enviar a"} <b>{r.email}</b>
+              {r.message ? `: ${r.message}` : ""}
+            </div>
+          ))}
         </div>
       )}
       <form className="row" onSubmit={add}>

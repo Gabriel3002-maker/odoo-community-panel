@@ -21,7 +21,7 @@ use uuid::Uuid;
 
 const INVITE_DAYS: i64 = 7;
 
-fn hash_token(token: &str) -> String {
+pub(crate) fn hash_token(token: &str) -> String {
     hex::encode(Sha256::digest(token.as_bytes()))
 }
 
@@ -73,7 +73,8 @@ pub async fn list_members(
         .order_by_desc(invite::Column::CreatedAt)
         .all(&s.db)
         .await?;
-    Ok(Json(json!({ "members": out, "invites": invites })))
+    let mail = crate::mail::configured(&s).await;
+    Ok(Json(json!({ "members": out, "invites": invites, "mail": mail })))
 }
 
 #[derive(Deserialize)]
@@ -186,23 +187,85 @@ pub async fn create_invite(
     access::project(&s, user_id, id, Action::Team).await?;
     let role = parse_role(&req.role)?;
     may_grant(&s, user_id, role).await?;
+    let (token, row) = new_invite(&s, id, user_id, role).await?;
+    Ok(Json(
+        json!({ "token": token, "role": row.role, "expires_at": row.expires_at }),
+    ))
+}
+
+async fn new_invite(s: &AppState, project_id: Uuid, by: Uuid, role: Role) -> Result<(String, invite::Model), AppError> {
     let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
     let now = Utc::now();
     let row = invite::ActiveModel {
         id: Set(Uuid::new_v4()),
         token_hash: Set(hash_token(&token)),
-        project_id: Set(id),
+        project_id: Set(project_id),
         role: Set(role.name().into()),
-        created_by: Set(user_id),
+        created_by: Set(by),
         created_at: Set(now),
         expires_at: Set(now + Duration::days(INVITE_DAYS)),
         used_at: Set(None),
     }
     .insert(&s.db)
     .await?;
-    Ok(Json(
-        json!({ "token": token, "role": row.role, "expires_at": row.expires_at }),
-    ))
+    Ok((token, row))
+}
+
+/// The most addresses one request may invite.
+const MAX_EMAILS: usize = 30;
+
+#[derive(Deserialize)]
+pub struct EmailInvites {
+    pub emails: Vec<String>,
+    pub role: String,
+}
+
+/// Sends an invitation link by mail to each address, one single-use link per person.
+pub async fn invite_by_email(
+    State(s): State<AppState>,
+    AuthUser(user_id): AuthUser,
+    Path(id): Path<Uuid>,
+    Json(req): Json<EmailInvites>,
+) -> Result<Json<Value>, AppError> {
+    let (proj, _) = access::project(&s, user_id, id, Action::Team).await?;
+    let role = parse_role(&req.role)?;
+    may_grant(&s, user_id, role).await?;
+    if !crate::mail::configured(&s).await {
+        return Err(AppError::BadRequest(
+            "el administrador del panel debe configurar el correo (SMTP) primero".into(),
+        ));
+    }
+    let mut emails: Vec<String> = req
+        .emails
+        .iter()
+        .map(|e| e.trim().to_lowercase())
+        .filter(|e| !e.is_empty())
+        .collect();
+    emails.sort();
+    emails.dedup();
+    if emails.is_empty() || emails.len() > MAX_EMAILS {
+        return Err(AppError::BadRequest(format!("indica entre 1 y {MAX_EMAILS} correos")));
+    }
+    let base = s.config.panel_url();
+    let mut results = Vec::new();
+    for email in emails {
+        if let Err(e) = crate::mail::check_address(&email) {
+            results.push(json!({ "email": email, "status": "error", "message": e }));
+            continue;
+        }
+        let (token, row) = new_invite(&s, id, user_id, role).await?;
+        let (subject, body) =
+            crate::mail::invite_text(&proj.name, role.name(), &format!("{base}/?join={token}"), INVITE_DAYS);
+        match crate::mail::send(&s, &email, &subject, body).await {
+            Ok(()) => results.push(json!({ "email": email, "status": "sent" })),
+            Err(e) => {
+                // A link nobody received is better not left waiting.
+                invite::Entity::delete_by_id(row.id).exec(&s.db).await?;
+                results.push(json!({ "email": email, "status": "error", "message": e }));
+            }
+        }
+    }
+    Ok(Json(json!({ "results": results })))
 }
 
 pub async fn revoke_invite(
@@ -308,7 +371,7 @@ pub async fn accept_existing(
     Ok(Json(json!({ "project": proj.id, "role": inv.role })))
 }
 
-async fn admin_only(s: &AppState, user_id: Uuid) -> Result<(), AppError> {
+pub(crate) async fn admin_only(s: &AppState, user_id: Uuid) -> Result<(), AppError> {
     let ok = user::Entity::find_by_id(user_id)
         .one(&s.db)
         .await?

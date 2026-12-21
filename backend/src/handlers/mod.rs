@@ -1,5 +1,6 @@
 pub mod auth;
 pub mod flow;
+pub mod history;
 pub mod instances;
 pub mod projects;
 pub mod repo;

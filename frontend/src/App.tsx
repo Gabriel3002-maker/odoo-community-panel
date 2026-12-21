@@ -4,11 +4,13 @@ import JoinPage from "./JoinPage";
 import Login from "./Login";
 import ProjectsPage from "./ProjectsPage";
 import ProjectView from "./ProjectView";
+import ResetPage from "./ResetPage";
 
 export default function App() {
   const [authed, setAuthed] = useState(!!getToken());
   const [projectId, setProjectId] = useState<string | null>(null);
   const [invite, setInvite] = useState(() => new URLSearchParams(window.location.search).get("join"));
+  const [reset, setReset] = useState(() => new URLSearchParams(window.location.search).get("reset"));
 
   const logout = () => {
     clearToken();
@@ -16,6 +18,16 @@ export default function App() {
     setAuthed(false);
   };
 
+  if (reset)
+    return (
+      <ResetPage
+        token={reset}
+        onDone={() => {
+          window.history.replaceState(null, "", "/");
+          setReset(null);
+        }}
+      />
+    );
   if (invite)
     return (
       <JoinPage

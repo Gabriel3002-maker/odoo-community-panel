@@ -281,3 +281,9 @@ button.project:hover { border-color: var(--accent); box-shadow: var(--shadow-up)
 .ide-commit label b { flex: none; width: 20px; color: #e2c08d; }
 .ide .ide-commit .primary { padding: 6px 10px; border-radius: 3px; background: #0e639c; color: #fff; }
 .ide-commit .problem { color: #f48771; }
+/* ---- history controls, mail ---- */
+.history-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 14px; }
+.history-controls .tabs { margin: 0; border-bottom: none; }
+.history-controls .filter { flex: 1; min-width: 200px; margin: 0; }
+.load-more { display: block; margin: 16px auto 0; }
+.card textarea { width: 100%; padding: 9px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); color: var(--text); font: inherit; resize: vertical; margin: 8px 0; }

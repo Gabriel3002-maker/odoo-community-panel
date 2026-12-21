@@ -2,6 +2,7 @@ import { FormEvent, useCallback, useEffect, useState } from "react";
 import { api, Me, ProjectSummary, UnauthorizedError } from "./api";
 import { ROLE_LABEL } from "./access";
 import Accounts from "./Accounts";
+import SmtpSettings from "./SmtpSettings";
 import ChangePassword from "./ChangePassword";
 import Icon from "./icons";
 
@@ -150,6 +151,7 @@ export default function ProjectsPage({ onOpen, onLogout }: Props) {
           ))}
         </div>
         {me?.is_admin && <Accounts onError={fail} />}
+        {me?.is_admin && <SmtpSettings onError={fail} />}
       </div>
     </>
   );

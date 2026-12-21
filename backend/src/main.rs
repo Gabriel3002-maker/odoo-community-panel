@@ -25,6 +25,7 @@ mod github;
 mod handlers;
 mod harden;
 mod idle;
+mod mail;
 mod models;
 mod offsite;
 mod reports;
@@ -147,6 +148,10 @@ async fn main() -> anyhow::Result<()> {
             axum::routing::put(handlers::team::change_role).delete(handlers::team::remove_member),
         )
         .route("/projects/:id/invites", post(handlers::team::create_invite))
+        .route("/projects/:id/invites/email", post(handlers::team::invite_by_email))
+        .route("/instances/:id/history", get(handlers::history::history))
+        .route("/smtp", get(mail::get_settings).put(mail::put_settings))
+        .route("/smtp/test", post(mail::send_test))
         .route(
             "/projects/:id/invites/:invite_id",
             axum::routing::delete(handlers::team::revoke_invite),
@@ -157,6 +162,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/users", get(handlers::team::list_users))
         .route("/users/:id/disabled", axum::routing::put(handlers::team::set_disabled))
         .route("/auth/login", post(handlers::auth::login))
+        .route("/auth/forgot", post(handlers::auth::forgot))
+        .route("/auth/reset", post(handlers::auth::reset))
         .route("/auth/password", axum::routing::put(handlers::auth::change_password))
         .route(
             "/projects",

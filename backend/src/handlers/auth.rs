@@ -1,10 +1,12 @@
+use super::team::hash_token;
 use crate::{
     auth::{create_token, AuthUser},
     error::AppError,
-    models::user,
+    models::{password_reset, user},
     AppState,
 };
 use axum::{extract::State, http::HeaderMap, Json};
+use chrono::Utc;
 use sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -208,6 +210,158 @@ pub async fn change_password(
     };
     update.update(&s.db).await?;
     FAILURES.lock().unwrap().0.remove(&key);
+    Ok(Json(json!({ "changed": true })))
+}
+
+#[derive(Deserialize)]
+pub struct Forgot {
+    pub email: String,
+}
+
+const RESET_MINUTES: i64 = 60;
+/// Someone asking again within this time gets no second mail.
+const RESET_COOLDOWN_MINUTES: i64 = 2;
+
+/// Mails a link to choose a new password. It answers the same whether the account exists or not, so
+/// it cannot be used to find out who has one.
+pub async fn forgot(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Json(f): Json<Forgot>,
+) -> Result<Json<Value>, AppError> {
+    if !crate::mail::configured(&s).await {
+        return Err(AppError::BadRequest(
+            "este panel no envia correos: pide al administrador que cambie tu contrasena".into(),
+        ));
+    }
+    let caller = headers.get("x-real-ip").and_then(|v| v.to_str().ok()).unwrap_or("");
+    let key = format!("forgot {caller}");
+    {
+        let mut asked = FAILURES.lock().unwrap();
+        if asked.blocked(&key, Instant::now()) {
+            return Err(AppError::TooManyRequests(
+                "demasiados intentos; espera 15 minutos".into(),
+            ));
+        }
+        asked.record(&key, Instant::now());
+    }
+    let email = f.email.trim().to_lowercase();
+    // Done in the background so the time taken does not tell either.
+    tokio::spawn(async move {
+        if let Err(e) = send_reset(&s, &email).await {
+            log::warn!("cambio de contrasena por correo: {e}");
+        }
+    });
+    Ok(Json(json!({ "sent": true })))
+}
+
+async fn send_reset(s: &AppState, email: &str) -> Result<(), String> {
+    let found = user::Entity::find()
+        .filter(user::Column::Email.eq(email))
+        .one(&s.db)
+        .await
+        .map_err(|e| e.to_string())?;
+    let Some(u) = found.filter(|u| !u.disabled) else {
+        return Ok(());
+    };
+    let recent = password_reset::Entity::find()
+        .filter(password_reset::Column::UserId.eq(u.id))
+        .filter(password_reset::Column::CreatedAt.gt(Utc::now() - chrono::Duration::minutes(RESET_COOLDOWN_MINUTES)))
+        .one(&s.db)
+        .await
+        .map_err(|e| e.to_string())?;
+    if recent.is_some() {
+        return Ok(());
+    }
+    let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+    let now = Utc::now();
+    password_reset::ActiveModel {
+        id: Set(Uuid::new_v4()),
+        user_id: Set(u.id),
+        token_hash: Set(hash_token(&token)),
+        created_at: Set(now),
+        expires_at: Set(now + chrono::Duration::minutes(RESET_MINUTES)),
+        used_at: Set(None),
+    }
+    .insert(&s.db)
+    .await
+    .map_err(|e| e.to_string())?;
+    let link = format!("{}/?reset={token}", s.config.panel_url());
+    let (subject, body) = crate::mail::reset_text(&link);
+    crate::mail::send(s, &u.email, &subject, body).await
+}
+
+#[derive(Deserialize)]
+pub struct Reset {
+    pub token: String,
+    pub password: String,
+}
+
+/// Chooses the new password with the link from the mail. The link works once.
+pub async fn reset(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Json(r): Json<Reset>,
+) -> Result<Json<Value>, AppError> {
+    let caller = headers.get("x-real-ip").and_then(|v| v.to_str().ok()).unwrap_or("");
+    let key = format!("reset {caller}");
+    if FAILURES.lock().unwrap().blocked(&key, Instant::now()) {
+        return Err(AppError::TooManyRequests(
+            "demasiados intentos; espera 15 minutos".into(),
+        ));
+    }
+    if r.password.len() < 10 || r.password.len() > 72 {
+        return Err(AppError::BadRequest(
+            "la contrasena nueva debe tener entre 10 y 72 caracteres".into(),
+        ));
+    }
+    let invalid = || AppError::BadRequest("el enlace no existe, caduco o ya se uso".into());
+    let found = password_reset::Entity::find()
+        .filter(password_reset::Column::TokenHash.eq(hash_token(&r.token)))
+        .filter(password_reset::Column::UsedAt.is_null())
+        .filter(password_reset::Column::ExpiresAt.gt(Utc::now()))
+        .one(&s.db)
+        .await?;
+    let Some(link) = found else {
+        FAILURES.lock().unwrap().record(&key, Instant::now());
+        return Err(invalid());
+    };
+    // Once: if two requests race, only one gets to change the password.
+    let claimed = password_reset::Entity::update_many()
+        .col_expr(
+            password_reset::Column::UsedAt,
+            sea_orm::sea_query::Expr::value(Utc::now()),
+        )
+        .filter(password_reset::Column::Id.eq(link.id))
+        .filter(password_reset::Column::UsedAt.is_null())
+        .exec(&s.db)
+        .await?;
+    if claimed.rows_affected != 1 {
+        return Err(invalid());
+    }
+    let u = user::Entity::find_by_id(link.user_id)
+        .one(&s.db)
+        .await?
+        .filter(|u| !u.disabled)
+        .ok_or_else(invalid)?;
+    user::ActiveModel {
+        id: Set(u.id),
+        password_hash: Set(hash(&r.password)?),
+        ..Default::default()
+    }
+    .update(&s.db)
+    .await?;
+    // Any other link asked for earlier stops working.
+    password_reset::Entity::update_many()
+        .col_expr(
+            password_reset::Column::UsedAt,
+            sea_orm::sea_query::Expr::value(Utc::now()),
+        )
+        .filter(password_reset::Column::UserId.eq(u.id))
+        .filter(password_reset::Column::UsedAt.is_null())
+        .exec(&s.db)
+        .await?;
+    FAILURES.lock().unwrap().0.remove(&format!("{caller} {}", u.email));
     Ok(Json(json!({ "changed": true })))
 }
 

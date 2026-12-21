@@ -70,6 +70,26 @@ export interface Repo {
   webhook_secret: string;
 }
 
+export interface SmtpSettings {
+  configured: boolean;
+  host?: string;
+  port?: number;
+  username?: string;
+  has_password?: boolean;
+  from_email?: string;
+  security?: "starttls" | "tls" | "none";
+}
+
+export interface SmtpInput {
+  host: string;
+  port: number;
+  username: string;
+  /** Empty keeps the saved one. */
+  password: string;
+  from_email: string;
+  security: "starttls" | "tls" | "none";
+}
+
 export interface Activity {
   id: string;
   actor: string;
@@ -211,7 +231,7 @@ export const api = {
 
   me: async () => (await json<{ user: Me }>("/auth/me")).user,
   members: (projectId: string) =>
-    json<{ members: Member[]; invites: Invite[] }>(`/projects/${projectId}/members`),
+    json<{ members: Member[]; invites: Invite[]; mail: boolean }>(`/projects/${projectId}/members`),
   addMember: (projectId: string, email: string, role: Role) =>
     post(`/projects/${projectId}/members`, { email, role }),
   changeRole: (projectId: string, userId: string, role: Role) =>
@@ -252,6 +272,24 @@ export const api = {
     post<{ name: string; created: string[]; failed: string[] }>(`/projects/${projectId}/branches`, { name, from }),
   merge: (envId: string, from: string) => post<MergeReport>(`/instances/${envId}/merge`, { from }),
   activity: (projectId: string) => json<Activity[]>(`/projects/${projectId}/activity`),
+  history: (envId: string, p: { tab: string; q?: string; before?: string; limit?: number }) => {
+    const qs = new URLSearchParams({ tab: p.tab });
+    if (p.q) qs.set("q", p.q);
+    if (p.before) qs.set("before", p.before);
+    if (p.limit) qs.set("limit", String(p.limit));
+    return json<{ builds: Build[]; deployments: Deployment[]; more: boolean }>(`/instances/${envId}/history?${qs}`);
+  },
+
+  smtp: () => json<SmtpSettings>("/smtp"),
+  saveSmtp: (b: SmtpInput) => json<{ saved: boolean }>("/smtp", { method: "PUT", body: JSON.stringify(b) }),
+  testSmtp: (to: string) => post<{ sent: boolean }>("/smtp/test", { to }),
+  inviteByEmail: (projectId: string, emails: string[], role: Role) =>
+    post<{ results: { email: string; status: "sent" | "error"; message?: string }[] }>(
+      `/projects/${projectId}/invites/email`,
+      { emails, role },
+    ),
+  forgot: (email: string) => post<{ sent: boolean }>("/auth/forgot", { email }),
+  reset: (token: string, password: string) => post<{ changed: boolean }>("/auth/reset", { token, password }),
 
   repos: (projectId: string) => json<Repo[]>(`/projects/${projectId}/repos`),
   addRepo: (

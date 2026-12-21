@@ -59,7 +59,33 @@ impl Config {
         Ok(())
     }
 
+    /// Where people open the panel, for the links in mails. `PUBLIC_URL` points at the API, which is
+    /// the panel's address plus `/api` when a web server sits in front.
+    pub fn panel_url(&self) -> String {
+        let url = self.public_url.trim_end_matches('/');
+        url.strip_suffix("/api").unwrap_or(url).to_string()
+    }
+
     pub fn environment_url(&self, name: &str) -> String {
         format!("{}://{name}.{}", self.public_scheme, self.base_domain)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn panel_url_drops_the_api_suffix() {
+        let mut c = Config::from_env();
+        for (given, want) in [
+            ("https://panel.ejemplo.com/api", "https://panel.ejemplo.com"),
+            ("https://panel.ejemplo.com/api/", "https://panel.ejemplo.com"),
+            ("https://panel.ejemplo.com", "https://panel.ejemplo.com"),
+            ("http://localhost:8081", "http://localhost:8081"),
+        ] {
+            c.public_url = given.into();
+            assert_eq!(c.panel_url(), want, "{given}");
+        }
     }
 }

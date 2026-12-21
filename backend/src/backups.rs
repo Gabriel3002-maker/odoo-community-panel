@@ -113,6 +113,8 @@ async fn take(s: &AppState, env: &instance::Model, kind: &str, log: &mut String)
     if ok {
         Ok(Some(id))
     } else {
+        let why = out.lines().rev().take(3).collect::<Vec<_>>().join(" | ");
+        crate::mail::failure(s, env, "un respaldo", why);
         Err(format!("el respaldo termino con codigo {code}"))
     }
 }

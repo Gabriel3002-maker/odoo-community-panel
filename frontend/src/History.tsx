@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api, Build, Deployment, Environment } from "./api";
 import Icon, { IconName } from "./icons";
 import LogActions from "./LogActions";
@@ -75,11 +75,18 @@ function reason(e: Entry) {
   return text.length > 420 ? `${text.slice(0, 420)}...` : text;
 }
 
-export default function History({ env, builds, deployments, onConnect, onRebuild, onError }: Props) {
-  const [open, setOpen] = useState<string | null>(null);
-  const live = env.status === "running";
+type Tab = "all" | "build" | "deploy" | "backup";
+const TAB_LABEL: Record<Tab, string> = { all: "Todo", build: "Builds", deploy: "Despliegues", backup: "Respaldos" };
+const PAGE = 25;
 
-  const entries: Entry[] = [
+interface Page {
+  builds: Build[];
+  deployments: Deployment[];
+  more: boolean;
+}
+
+function toEntries(builds: Build[], deployments: Deployment[], hideNoise: boolean): Entry[] {
+  return [
     ...builds.map<Entry>((b) => ({
       kind: "build",
       id: b.id,
@@ -96,7 +103,7 @@ export default function History({ env, builds, deployments, onConnect, onRebuild
     // The deploy that follows a good build is already told by the build's own entry.
     ...deployments
       // Backups have their own tab; only their failures belong here.
-      .filter((d) => (d.trigger !== "build" && d.trigger !== "backup") || d.status === "failed")
+      .filter((d) => !hideNoise || (d.trigger !== "build" && d.trigger !== "backup") || d.status === "failed")
       .map<Entry>((d) => ({
         kind: "deploy",
         id: d.id,
@@ -111,14 +118,109 @@ export default function History({ env, builds, deployments, onConnect, onRebuild
         at: d.created_at,
       })),
   ].sort((a, b) => b.at.localeCompare(a.at));
+}
+
+export default function History({ env, builds, deployments, onConnect, onRebuild, onError }: Props) {
+  const [open, setOpen] = useState<string | null>(null);
+  const [tab, setTab] = useState<Tab>("all");
+  const [text, setText] = useState("");
+  const [search, setSearch] = useState("");
+  // The newest page is asked again whenever the environment's own refresh sees something change;
+  // "Cargar más" adds older pages after it. Both come from the same server-side ordering.
+  const [found, setFound] = useState<Page | undefined>(undefined);
+  const [older, setOlder] = useState<{ builds: Build[]; deployments: Deployment[]; more: boolean | null }>({
+    builds: [],
+    deployments: [],
+    more: null,
+  });
+  const [loading, setLoading] = useState(false);
+  const live = env.status === "running";
+  const filtered = tab !== "all" || search !== "";
+
+  // Typing waits a moment before it searches.
+  useEffect(() => {
+    const t = setTimeout(() => setSearch(text.trim()), 400);
+    return () => clearTimeout(t);
+  }, [text]);
+
+  useEffect(() => {
+    setOlder({ builds: [], deployments: [], more: null });
+    setFound(undefined);
+  }, [env.id, tab, search]);
+
+  // What changed in the live data: the page is asked again only when there is something new.
+  const signature = [...builds, ...deployments].map((x) => x.id + x.status).join();
+  useEffect(() => {
+    let alive = true;
+    api
+      .history(env.id, { tab, q: search, limit: PAGE })
+      .then((p) => alive && setFound(p))
+      .catch(onError);
+    return () => {
+      alive = false;
+    };
+  }, [env.id, tab, search, signature, onError]);
+
+  // Until the first answer arrives, the live data fills the screen.
+  const first = found ?? (filtered ? undefined : { builds, deployments, more: true });
+  const entries = toEntries(
+    [...(first?.builds ?? []), ...older.builds],
+    [...(first?.deployments ?? []), ...older.deployments],
+    !filtered && !found,
+  ).filter((e, i, all) => all.findIndex((o) => o.kind === e.kind && o.id === e.id) === i);
+  const hasMore = !!found && (older.more ?? found.more);
+
+  const loadMore = async () => {
+    const oldest = entries[entries.length - 1]?.at;
+    setLoading(true);
+    try {
+      const p = await api.history(env.id, { tab, q: search, before: oldest, limit: PAGE });
+      setOlder((o) => ({
+        builds: [...o.builds, ...p.builds],
+        deployments: [...o.deployments, ...p.deployments],
+        more: p.more,
+      }));
+    } catch (err) {
+      onError(err);
+    } finally {
+      setLoading(false);
+    }
+  };
 
   const latestGood = entries.find((e) => e.status === "success")?.id;
   const rebuildable = entries.find((e) => !NO_REBUILD.includes(e.trigger))?.id;
 
-  if (entries.length === 0) return <div className="card empty">Sin actividad todavía.</div>;
+  const controls = (
+    <div className="history-controls">
+      <nav className="tabs small">
+        {(Object.keys(TAB_LABEL) as Tab[]).map((t) => (
+          <button key={t} className={tab === t ? "active" : ""} onClick={() => setTab(t)}>
+            {TAB_LABEL[t]}
+          </button>
+        ))}
+      </nav>
+      <input
+        className="filter"
+        placeholder="Buscar por commit, autor o sha..."
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+      />
+    </div>
+  );
+
+  if (entries.length === 0)
+    return (
+      <>
+        {controls}
+        <div className="card empty">
+          {filtered && !found ? "Buscando..." : filtered ? "Nada coincide con lo que buscas." : "Sin actividad todavía."}
+        </div>
+      </>
+    );
 
   return (
     <div className="history">
+      {controls}
       {entries.map((e) => {
         const expanded = open === e.id;
         const why = reason(e);
@@ -182,6 +284,11 @@ export default function History({ env, builds, deployments, onConnect, onRebuild
           </div>
         );
       })}
+      {hasMore && (
+        <button className="secondary load-more" disabled={loading} onClick={loadMore}>
+          {loading ? "Cargando..." : "Cargar más"}
+        </button>
+      )}
     </div>
   );
 }

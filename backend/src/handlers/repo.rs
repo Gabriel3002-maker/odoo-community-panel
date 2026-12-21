@@ -255,6 +255,7 @@ pub(crate) async fn start_deploy(
     .await?;
 
     let (st, name, dep_id, env_branch) = (s.clone(), inst.name.clone(), dep.id, inst.branch.clone());
+    let notice_env = inst.clone();
     let (version, db_password) = (inst.odoo_version.clone(), inst.db_password.clone());
     let instance_id = inst.id;
     let (project_id, production) = (inst.project_id, inst.stage == "production");
@@ -385,6 +386,9 @@ pub(crate) async fn start_deploy(
         };
         if let Err(e) = update.update(&st.db).await {
             log::error!("no se pudo guardar el despliegue {dep_id}: {e}");
+        }
+        if let Some(why) = failure {
+            crate::mail::failure(&st, &notice_env, "un despliegue", why);
         }
     });
     Ok(dep)
