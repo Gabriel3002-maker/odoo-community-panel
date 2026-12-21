@@ -6,6 +6,9 @@ interface Props {
   onError: (err: unknown) => void;
 }
 
+/** OpenSSH rejects a key file whose last line has no line break. */
+const keyText = (key: string) => (key.endsWith("\n") ? key : `${key}\n`);
+
 function download(name: string, text: string) {
   const url = URL.createObjectURL(new Blob([text], { type: "text/plain" }));
   const a = document.createElement("a");
@@ -153,13 +156,13 @@ export default function SshAccessCard({ env, onError }: Props) {
           <div className="row">
             <button
               onClick={async () => {
-                await navigator.clipboard.writeText(secret);
+                await navigator.clipboard.writeText(keyText(secret));
                 setCopied(true);
               }}
             >
               {copied ? "Copiada" : "Copiar"}
             </button>
-            <button onClick={() => download(keyFile, secret)}>Descargar como {keyFile}</button>
+            <button onClick={() => download(keyFile, keyText(secret))}>Descargar como {keyFile}</button>
           </div>
           <p className="muted">
             En tu equipo: <code>chmod 600 {keyFile}</code>

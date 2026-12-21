@@ -88,8 +88,18 @@ pub async fn make_key(
     )
     .await;
     let mut out = describe(&s, &env.name, Some(&saved));
-    out["private_key"] = json!(private.to_string());
+    out["private_key"] = json!(with_final_newline(&private));
     Ok(Json(out))
+}
+
+/// OpenSSH refuses a private key file whose last line has no line break ("error in libcrypto"), and
+/// a file saved from the browser is exactly what was shown.
+fn with_final_newline(key: &str) -> String {
+    let mut text = key.to_string();
+    if !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text
 }
 
 #[derive(Deserialize)]
@@ -166,4 +176,16 @@ pub async fn disable(
 pub async fn forget(s: &AppState, env_id: Uuid) -> Result<(), AppError> {
     env_ssh::Entity::delete_by_id(env_id).exec(&s.db).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_private_key_always_ends_with_a_line_break() {
+        let end = "-----END OPENSSH PRIVATE KEY-----";
+        assert_eq!(with_final_newline(end), format!("{end}\n"));
+        assert_eq!(with_final_newline(&format!("{end}\n")), format!("{end}\n"));
+    }
 }
