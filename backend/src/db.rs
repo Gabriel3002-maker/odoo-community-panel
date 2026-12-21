@@ -1,8 +1,8 @@
 use crate::{
     config::Config,
     models::{
-        activity, backup, backup_schedule, build, deployment, full_log, idle_setting, instance, invite, password_reset,
-        project, project_member, repo, smtp_setting, storage, user, watch,
+        activity, backup, backup_schedule, build, deployment, env_ssh, full_log, idle_setting, instance, invite,
+        password_reset, project, project_member, repo, smtp_setting, ssh_host_key, storage, user, watch,
     },
 };
 use sea_orm::{
@@ -65,6 +65,8 @@ pub async fn init(config: &Config) -> anyhow::Result<DatabaseConnection> {
         schema.create_table_from_entity(activity::Entity),
         schema.create_table_from_entity(smtp_setting::Entity),
         schema.create_table_from_entity(password_reset::Entity),
+        schema.create_table_from_entity(env_ssh::Entity),
+        schema.create_table_from_entity(ssh_host_key::Entity),
     ];
     for t in tables.iter_mut() {
         db.execute(backend.build(t.if_not_exists())).await?;

@@ -3,6 +3,7 @@ import { openConnect } from "./connect";
 import Backups from "./Backups";
 import Monitor from "./Monitor";
 import Shell from "./Shell";
+import SshAccessCard from "./SshAccess";
 import Upgrade from "./Upgrade";
 import History from "./History";
 import BranchNotice from "./BranchNotice";
@@ -25,8 +26,8 @@ interface Props {
   onError: (err: unknown) => void;
 }
 
-type Tab = "history" | "shell" | "editor" | "monitor" | "logs" | "settings" | "backups" | "upgrade";
-const TABS: Tab[] = ["history", "shell", "editor", "monitor", "logs", "backups", "upgrade", "settings"];
+type Tab = "history" | "shell" | "editor" | "monitor" | "logs" | "settings" | "backups" | "upgrade" | "ssh";
+const TABS: Tab[] = ["history", "shell", "editor", "monitor", "logs", "backups", "upgrade", "ssh", "settings"];
 
 export default function EnvPane({ env, projectId, role, onChanged, onDeleted, onError }: Props) {
   const allowed = (a: Parameters<typeof can>[1]) => can(role, a, env.stage);
@@ -39,6 +40,7 @@ export default function EnvPane({ env, projectId, role, onChanged, onDeleted, on
     logs: "logs",
     backups: "backup",
     upgrade: "develop",
+    ssh: "develop",
     settings: "develop",
   };
   const tabs = TABS.filter((t) => allowed(needs[t]));
@@ -188,7 +190,7 @@ export default function EnvPane({ env, projectId, role, onChanged, onDeleted, on
         {tabs.map((t) => (
           <button key={t} className={tab === t ? "active" : ""} onClick={() => setTab(t)}>
             <Icon name={t} />
-            {t[0].toUpperCase() + t.slice(1)}
+            {t === "ssh" ? "SSH" : t[0].toUpperCase() + t.slice(1)}
           </button>
         ))}
       </nav>
@@ -234,6 +236,8 @@ export default function EnvPane({ env, projectId, role, onChanged, onDeleted, on
       )}
 
       {tab === "upgrade" && <Upgrade key={env.id} env={env} jobs={deps} onStarted={load} onError={onError} />}
+
+      {tab === "ssh" && <SshAccessCard key={env.id} env={env} onError={onError} />}
 
       {tab === "backups" && (
         <Backups

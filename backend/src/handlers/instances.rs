@@ -374,6 +374,7 @@ pub(crate) async fn remove_environment(s: &AppState, inst: instance::Model) -> R
         .await?;
     crate::backups::forget(s, inst.id).await?;
     crate::idle::forget(s, inst.id).await?;
+    crate::ssh::api::forget(s, inst.id).await?;
     full_log::Entity::delete_many()
         .filter(full_log::Column::InstanceId.eq(inst.id))
         .exec(&s.db)

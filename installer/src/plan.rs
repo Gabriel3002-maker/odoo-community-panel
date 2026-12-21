@@ -8,6 +8,10 @@ pub const NETWORK: &str = "odoo_community_net";
 pub const PROXY_CONTAINER: &str = "odoo-panel-proxy";
 /// Where Traefik listens when the server's nginx stays in front.
 pub const LOCAL_PORT: u16 = 8088;
+/// Where developers reach the containers of their environments over SSH (the panel's own SSH door).
+pub const SSH_PORT: u16 = 2222;
+/// How long browsers keep to https for the panel after seeing the header: a month to start with.
+const HSTS_SECONDS: u32 = 2_592_000;
 const REGISTRY: &str = "ghcr.io/gabriel3002-maker/odoo-community-panel";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -257,6 +261,10 @@ services:
       PROXY_CONTAINER: {PROXY_CONTAINER}
       DOCKER_NETWORK: {NETWORK}
       POSTGRES_IMAGE: postgres:16-alpine
+      SSH_PORT: "{SSH_PORT}"
+    # The SSH door into the environments' containers (a key per environment and a list of addresses).
+    ports:
+      - "0.0.0.0:{SSH_PORT}:{SSH_PORT}"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
     # The environments are not on these networks, so they cannot reach the API or its database.
@@ -338,10 +346,17 @@ volumes:
             "# Creado por odoo-panel-install.\nmap $http_upgrade $odoo_panel_upgrade {\n    default upgrade;\n    ''      close;\n}\n\n",
         );
         if self.https {
+            // Browsers are told to use only https for the panel's own address. The environments share
+            // this site, and they are left out: the map gives them an empty value, which sends no header.
+            out.push_str(&format!(
+                "map $host $odoo_panel_hsts {{\n    default \"\";\n    {host} \"max-age={HSTS_SECONDS}\";\n}}\n\n",
+                host = self.panel_host,
+            ));
             out.push_str(&format!(
                 "server {{\n    listen 80;\n    listen [::]:80;\n    server_name {names};\n    return 301 https://$host$request_uri;\n}}\n\n\
                  server {{\n    listen 443 ssl;\n    listen [::]:443 ssl;\n    server_name {names};\n\
-                 \x20   ssl_certificate {cert}/fullchain.pem;\n    ssl_certificate_key {cert}/privkey.pem;\n{location}}}\n",
+                 \x20   ssl_certificate {cert}/fullchain.pem;\n    ssl_certificate_key {cert}/privkey.pem;\n\
+                 \x20   add_header Strict-Transport-Security $odoo_panel_hsts always;\n{location}}}\n",
                 cert = self.cert_dir,
             ));
         } else {
@@ -391,6 +406,8 @@ mod tests {
         let compose = s.compose_file();
         assert!(compose.contains("\"443:443\"") && compose.contains("certresolver=le"));
         assert!(compose.contains("ALLOW_REGISTRATION: \"false\"") && compose.contains("Host(`panel.ejemplo.com`)"));
+        // The SSH door into the containers is published on its own port, for IPv4 only.
+        assert!(compose.contains("\"0.0.0.0:2222:2222\"") && compose.contains("SSH_PORT: \"2222\""));
         // Secrets stay in .env only.
         assert!(!compose.contains(&"j".repeat(48)));
     }
@@ -405,6 +422,20 @@ mod tests {
         let site = s.nginx_site();
         assert!(site.contains("server_name panel.ejemplo.com *.odoo.ejemplo.com;"));
         assert!(site.contains("ssl_certificate /etc/letsencrypt/live/panel.ejemplo.com/fullchain.pem;"));
+    }
+
+    #[test]
+    fn only_the_panels_own_address_gets_hsts() {
+        let s = Settings::resolve(&wanted("ejemplo.com"), &Default::default(), true).unwrap();
+        let site = s.nginx_site();
+        assert!(site.contains("panel.ejemplo.com \"max-age=2592000\";"));
+        assert!(site.contains("default \"\";"));
+        assert!(site.contains("add_header Strict-Transport-Security $odoo_panel_hsts always;"));
+        // Never over plain http, and never for the subdomains.
+        assert!(!site.contains("includeSubDomains") && !site.contains("preload"));
+        let mut plain = s.clone();
+        plain.https = false;
+        assert!(!plain.nginx_site().contains("Strict-Transport-Security"));
     }
 
     #[test]

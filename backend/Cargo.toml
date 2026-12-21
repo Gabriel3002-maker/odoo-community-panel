@@ -34,3 +34,7 @@ dotenv = "0.15"
 chrono = { version = "0.4", features = ["serde"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 rand = "0.8"
+# Keys for the SSH door into the environments (these need the newer rand that ssh-key uses).
+rand10 = { package = "rand", version = "0.10", features = ["thread_rng"] }
+russh = { version = "0.66", default-features = false, features = ["ring", "flate2", "cipher-aes-ctr", "cipher-aes-gcm", "kex-ecdh"] }
+russh-sftp = "4"

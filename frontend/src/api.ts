@@ -151,6 +151,20 @@ export interface Storage {
   folder: string;
 }
 
+/** How a developer reaches the container of an environment over SSH (never the server itself). */
+export interface SshAccess {
+  /** False when this panel does not offer the SSH door. */
+  enabled: boolean;
+  configured: boolean;
+  fingerprint: string;
+  /** Addresses and ranges allowed to connect, one per line. */
+  allowed_ips: string;
+  host: string;
+  port: number;
+  /** The SSH user name is the environment's name. */
+  user: string;
+}
+
 export interface IdleSetting {
   /** Hours without use before it is switched off; 0 is never. */
   hours: number;
@@ -321,6 +335,11 @@ export const api = {
     // The browser saves it itself (the server sends it as an attachment), however big it is.
     window.location.assign(`/api${path}?ticket=${ticket}${maximum ? "&compresion=maxima" : ""}`);
   },
+  ssh: (id: string) => json<SshAccess>(`/instances/${id}/ssh`),
+  makeSshKey: (id: string) => post<SshAccess & { private_key: string }>(`/instances/${id}/ssh/key`),
+  setSshIps: (id: string, ips: string) =>
+    json<SshAccess>(`/instances/${id}/ssh/ips`, { method: "PUT", body: JSON.stringify({ ips }) }),
+  disableSsh: (id: string) => json<SshAccess>(`/instances/${id}/ssh`, { method: "DELETE" }),
   idleStop: (id: string) => json<IdleSetting>(`/instances/${id}/idle-stop`),
   setIdleStop: (id: string, hours: number) =>
     json<{ hours: number }>(`/instances/${id}/idle-stop`, { method: "PUT", body: JSON.stringify({ hours }) }),

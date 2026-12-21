@@ -37,12 +37,26 @@ pub async fn record(
             .unwrap_or_else(|| "cuenta eliminada".into()),
         None => "automatico".into(),
     };
+    record_as(s, project_id, env, who, &actor, action, detail).await;
+}
+
+/// Like `record`, with the name shown as the author chosen by the caller (for what no account did,
+/// such as a connection that came in with an environment's SSH key).
+pub async fn record_as(
+    s: &AppState,
+    project_id: Uuid,
+    env: Option<&instance::Model>,
+    who: Option<Uuid>,
+    actor: &str,
+    action: &str,
+    detail: impl Into<String>,
+) {
     let row = activity::ActiveModel {
         id: Set(Uuid::new_v4()),
         project_id: Set(project_id),
         instance_id: Set(env.map(|e| e.id)),
         user_id: Set(who),
-        actor: Set(actor),
+        actor: Set(actor.to_string()),
         env_name: Set(env.map(|e| e.branch.clone())),
         action: Set(action.into()),
         detail: Set(detail.into().chars().take(300).collect()),

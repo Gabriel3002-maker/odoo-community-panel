@@ -7,7 +7,7 @@ mod firewall;
 mod plan;
 mod web;
 
-use plan::{Proxy, Secrets, Settings, Wanted, LOCAL_PORT, NETWORK, PROJECT};
+use plan::{Proxy, Secrets, Settings, Wanted, LOCAL_PORT, NETWORK, PROJECT, SSH_PORT};
 use std::{
     collections::BTreeMap,
     fs,
@@ -392,6 +392,11 @@ fn check(install: &Install, s: &Settings, loading_images: bool, auto: Auto) -> F
                     problems.push(format!("el puerto {LOCAL_PORT} esta ocupado"));
                 }
             }
+        }
+        if !port_free(SSH_PORT) {
+            problems.push(format!(
+                "el puerto {SSH_PORT} (acceso SSH a los contenedores) esta ocupado por otro servicio"
+            ));
         }
     }
     if s.proxy == Proxy::Nginx {

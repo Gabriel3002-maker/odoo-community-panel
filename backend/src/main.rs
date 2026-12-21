@@ -29,6 +29,7 @@ mod mail;
 mod models;
 mod offsite;
 mod reports;
+mod ssh;
 mod tools;
 mod watcher;
 
@@ -93,6 +94,7 @@ async fn main() -> anyhow::Result<()> {
     tokio::spawn(backups::run(state.clone()));
     tokio::spawn(idle::run(state.clone()));
     tokio::spawn(harden::run(state.clone()));
+    tokio::spawn(ssh::run(state.clone()));
 
     let app = Router::new()
         .route("/health", get(handlers::health))
@@ -121,6 +123,9 @@ async fn main() -> anyhow::Result<()> {
                 .put(offsite::put_storage)
                 .delete(offsite::delete_storage),
         )
+        .route("/instances/:id/ssh", get(ssh::api::get).delete(ssh::api::disable))
+        .route("/instances/:id/ssh/key", post(ssh::api::make_key))
+        .route("/instances/:id/ssh/ips", axum::routing::put(ssh::api::set_ips))
         .route("/instances/:id/stats", get(tools::stats))
         .route("/instances/:id/shell", post(tools::shell_ticket))
         .route("/instances/:id/shell/ws", get(tools::shell))

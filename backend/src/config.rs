@@ -24,6 +24,10 @@ pub struct Config {
     pub odoo_memory_mb: i64,
     pub db_memory_mb: i64,
     pub odoo_cpus: f64,
+    /// Port of the SSH door into the environments (0 = closed).
+    pub ssh_port: u16,
+    /// Name people connect to for SSH; the panel's own host when left out.
+    pub ssh_host: Option<String>,
 }
 
 const DEFAULT_SECRET: &str = "change-me-in-production";
@@ -47,6 +51,8 @@ impl Config {
             odoo_memory_mb: get("ODOO_MEMORY_MB", "1536").parse().unwrap_or(1536),
             db_memory_mb: get("DB_MEMORY_MB", "768").parse().unwrap_or(768),
             odoo_cpus: get("ODOO_CPUS", "1.5").parse().unwrap_or(1.5),
+            ssh_port: get("SSH_PORT", "2222").parse().unwrap_or(2222),
+            ssh_host: Some(get("SSH_HOST", "")).filter(|h| !h.is_empty()),
         }
     }
 
@@ -64,6 +70,15 @@ impl Config {
     pub fn panel_url(&self) -> String {
         let url = self.public_url.trim_end_matches('/');
         url.strip_suffix("/api").unwrap_or(url).to_string()
+    }
+
+    /// What to put after `ssh` to reach the environments: `SSH_HOST`, or the panel's own host.
+    pub fn ssh_host_name(&self) -> String {
+        self.ssh_host.clone().unwrap_or_else(|| {
+            let panel = self.panel_url();
+            let host = panel.split("://").nth(1).unwrap_or(&panel);
+            host.split(['/', ':']).next().unwrap_or(host).to_string()
+        })
     }
 
     pub fn environment_url(&self, name: &str) -> String {

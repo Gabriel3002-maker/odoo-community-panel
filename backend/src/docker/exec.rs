@@ -143,8 +143,20 @@ impl Orchestrator {
 
     /// Interactive bash in the Odoo container, with psql already pointing at its database server.
     pub async fn open_shell(&self, name: &str, db_password: &str) -> Result<Shell, Error> {
+        self.open_session(name, db_password, vec!["/bin/bash".to_string()], true)
+            .await
+    }
+
+    /// One command run through bash in the Odoo container, for SSH `exec` requests. Without a terminal
+    /// its output and errors come apart, as they do with ssh.
+    pub async fn open_command(&self, name: &str, db_password: &str, command: &str, tty: bool) -> Result<Shell, Error> {
+        let cmd = vec!["/bin/bash".to_string(), "-c".into(), command.into()];
+        self.open_session(name, db_password, cmd, tty).await
+    }
+
+    async fn open_session(&self, name: &str, db_password: &str, cmd: Vec<String>, tty: bool) -> Result<Shell, Error> {
         let options = CreateExecOptions {
-            cmd: Some(vec!["/bin/bash".to_string()]),
+            cmd: Some(cmd),
             env: Some(vec![
                 "TERM=xterm-256color".into(),
                 format!("PGHOST={}", db_name(name)),
@@ -157,7 +169,7 @@ impl Orchestrator {
             attach_stdin: Some(true),
             attach_stdout: Some(true),
             attach_stderr: Some(true),
-            tty: Some(true),
+            tty: Some(tty),
             ..Default::default()
         };
         let exec = self.docker.create_exec(&odoo_name(name), options).await?;
@@ -173,6 +185,10 @@ impl Orchestrator {
         }
     }
 
+    /// How a command started with `open_command` ended; `None` while it still runs.
+    pub async fn exit_code(&self, exec_id: &str) -> Option<i64> {
+        self.docker.inspect_exec(exec_id).await.ok()?.exit_code
+    }
     pub async fn resize_shell(&self, exec_id: &str, cols: u16, rows: u16) {
         let size = bollard::exec::ResizeExecOptions {
             width: cols,

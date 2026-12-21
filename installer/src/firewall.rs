@@ -1,6 +1,7 @@
 //! Keeps the environments away from the server itself: they run whatever code their developers
 //! write. Only the web ports stay open to them, because Odoo asks for its own pages through them.
 
+use crate::plan::SSH_PORT;
 use crate::say;
 use std::process::Command;
 
@@ -48,6 +49,26 @@ pub fn protect_host() {
             "  aviso: no se pudieron poner las reglas de ufw para {PROJECTS}"
         ));
     }
+    // The door into the containers; the panel itself only lets in the addresses each environment lists.
+    let door = ssh_door_rule();
+    if ufw(&door.iter().map(String::as_str).collect::<Vec<_>>()).is_some() {
+        say(&format!(
+            "  cortafuegos: puerto {SSH_PORT} abierto (acceso SSH a los contenedores)"
+        ));
+    } else {
+        say(&format!("  aviso: no se pudo abrir el puerto {SSH_PORT} en ufw"));
+    }
+}
+
+fn ssh_door_rule() -> Vec<String> {
+    [
+        "allow",
+        &format!("{SSH_PORT}/tcp"),
+        "comment",
+        "odoo-panel: SSH a los contenedores",
+    ]
+    .map(String::from)
+    .to_vec()
 }
 
 #[cfg(test)]
@@ -60,5 +81,10 @@ mod tests {
         assert_eq!(allow[0], "allow");
         assert!(allow.contains(&"80,443") && allow.contains(&PROJECTS));
         assert_eq!(deny, ["deny", "from", "10.201.0.0/16"]);
+    }
+
+    #[test]
+    fn the_ssh_door_rule_matches_the_published_port() {
+        assert_eq!(ssh_door_rule()[1], format!("{SSH_PORT}/tcp"));
     }
 }
