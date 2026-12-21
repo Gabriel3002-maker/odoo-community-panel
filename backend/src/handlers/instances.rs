@@ -402,7 +402,10 @@ pub async fn delete(
         ));
     }
     ensure_idle(&s, &inst).await?;
+    let (project_id, branch) = (inst.project_id, inst.branch.clone());
     remove_environment(&s, inst).await?;
+    let detail = format!("elimino el entorno de {branch}");
+    crate::activity::record(&s, project_id, None, Some(user), "env_deleted", detail).await;
     Ok(Json(json!({ "deleted": true })))
 }
 

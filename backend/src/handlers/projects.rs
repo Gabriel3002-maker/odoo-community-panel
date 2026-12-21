@@ -10,7 +10,7 @@ use crate::{
     branches,
     error::AppError,
     github,
-    models::{build, deployment, instance, project, project_member, repo, user},
+    models::{activity, build, deployment, instance, invite, project, project_member, repo, user},
     AppState,
 };
 use axum::{
@@ -266,6 +266,19 @@ pub async fn delete_project(
         .await?;
     crate::offsite::forget_project(&s, id).await?;
     s.orchestrator.remove_project_network(id).await;
+    // The team, its pending invitations and the history go with the project.
+    project_member::Entity::delete_many()
+        .filter(project_member::Column::ProjectId.eq(id))
+        .exec(&s.db)
+        .await?;
+    invite::Entity::delete_many()
+        .filter(invite::Column::ProjectId.eq(id))
+        .exec(&s.db)
+        .await?;
+    activity::Entity::delete_many()
+        .filter(activity::Column::ProjectId.eq(id))
+        .exec(&s.db)
+        .await?;
     proj.delete(&s.db).await?;
     Ok(Json(json!({ "deleted": true })))
 }
@@ -458,6 +471,8 @@ pub async fn create_environment(
     .await?;
 
     tokio::spawn(provision_task(s.clone(), env.clone(), source));
+    let detail = format!("creo el entorno de {} ({})", env.branch, env.stage);
+    crate::activity::record(&s, id, Some(&env), Some(user), "env_created", detail).await;
     Ok(Json(env))
 }
 

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, Environment, Me, Project, Stage, UnauthorizedError } from "./api";
 import { can, Role } from "./access";
+import Activity from "./Activity";
 import Team from "./Team";
 import BranchPicker from "./BranchPicker";
 import BuildsBoard from "./BuildsBoard";
@@ -28,7 +29,7 @@ export default function ProjectView({ projectId, onBack, onLogout }: Props) {
   const [selected, setSelected] = useState<string | null>(null);
   const [role, setRole] = useState<Role>("consultant");
   const [me, setMe] = useState<Me | undefined>(undefined);
-  const [tab, setTab] = useState<"branches" | "builds" | "team" | "settings">("branches");
+  const [tab, setTab] = useState<"branches" | "builds" | "activity" | "team" | "settings">("branches");
   const [filter, setFilter] = useState("");
   const [adding, setAdding] = useState<Exclude<Stage, "production"> | null>(null);
   const [error, setError] = useState("");
@@ -80,11 +81,13 @@ export default function ProjectView({ projectId, onBack, onLogout }: Props) {
         <span className="crumb">/</span>
         <b>{project?.name ?? "..."}</b>
         <nav className="tabs-top">
-          {(["branches", "builds", "team", "settings"] as const)
-            .filter((t) => (t === "builds" ? can(role, "logs", "") : t === "team" || t === "settings" ? role === "lead" : true))
+          {(["branches", "builds", "activity", "team", "settings"] as const)
+            .filter((t) =>
+              t === "builds" || t === "activity" ? can(role, "logs", "") : t === "team" || t === "settings" ? role === "lead" : true,
+            )
             .map((t) => (
               <button key={t} className={tab === t ? "active" : ""} onClick={() => setTab(t)}>
-                {t === "branches" ? "Branches" : t === "builds" ? "Builds" : t === "team" ? "Equipo" : "Settings"}
+                {{ branches: "Branches", builds: "Builds", activity: "Actividad", team: "Equipo", settings: "Settings" }[t]}
               </button>
             ))}
         </nav>
@@ -191,6 +194,8 @@ export default function ProjectView({ projectId, onBack, onLogout }: Props) {
       )}
 
       {tab === "builds" && <BuildsBoard projectId={projectId} envs={envs} onError={fail} />}
+
+      {tab === "activity" && can(role, "logs", "") && <Activity projectId={projectId} onError={fail} />}
 
       {tab === "settings" && project && role === "lead" && (
         <div className="container">

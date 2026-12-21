@@ -407,7 +407,17 @@ pub async fn deploy(
         Some(rid) => vec![repo_of(&s, inst.project_id, rid).await?],
         None => repos_of(&s, inst.project_id).await?,
     };
-    Ok(Json(start_deploy(&s, &inst, repos, "manual").await?))
+    let dep = start_deploy(&s, &inst, repos, "manual").await?;
+    crate::activity::record(
+        &s,
+        inst.project_id,
+        Some(&inst),
+        Some(user),
+        "deploy",
+        "desplego a mano",
+    )
+    .await;
+    Ok(Json(dep))
 }
 
 pub async fn deployments(

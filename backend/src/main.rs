@@ -12,6 +12,7 @@ use tower_http::trace::TraceLayer;
 use uuid::Uuid;
 
 mod access;
+mod activity;
 mod auth;
 mod backups;
 mod branches;
@@ -129,7 +130,12 @@ async fn main() -> anyhow::Result<()> {
         .route("/instances/:id/git/commit", post(tools::git_commit))
         .route("/instances/:id/upgrade-test", post(tools::upgrade_test))
         .route("/instances/:id/report/:job_id", get(reports::report))
-        .route("/projects/:id/branches", get(handlers::projects::list_branches))
+        .route(
+            "/projects/:id/branches",
+            get(handlers::projects::list_branches).post(handlers::flow::create_branch),
+        )
+        .route("/projects/:id/activity", get(activity::list))
+        .route("/instances/:id/merge", post(handlers::flow::merge))
         .route("/auth/register", post(handlers::auth::register))
         .route("/auth/me", get(handlers::auth::me))
         .route(

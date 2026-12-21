@@ -70,6 +70,19 @@ export interface Repo {
   webhook_secret: string;
 }
 
+export interface Activity {
+  id: string;
+  actor: string;
+  env_name: string | null;
+  action: "deploy" | "merge" | "branch" | "backup" | "restore" | "shell" | "env_created" | "env_deleted";
+  detail: string;
+  created_at: string;
+}
+
+export interface MergeReport {
+  results: { repo: string; result: "merged" | "nothing" | "conflict" | "error" | "skipped"; message: string }[];
+}
+
 export interface Deployment {
   id: string;
   repo_id: string | null;
@@ -235,6 +248,10 @@ export const api = {
   branches: (projectId: string) => json<{ name: string; repos: string[] }[]>(`/projects/${projectId}/branches`),
   createEnvironment: (projectId: string, branch: string, stage: Exclude<Stage, "production">) =>
     post<Environment>(`/projects/${projectId}/environments`, { branch, stage }),
+  createBranch: (projectId: string, name: string, from?: string) =>
+    post<{ name: string; created: string[]; failed: string[] }>(`/projects/${projectId}/branches`, { name, from }),
+  merge: (envId: string, from: string) => post<MergeReport>(`/instances/${envId}/merge`, { from }),
+  activity: (projectId: string) => json<Activity[]>(`/projects/${projectId}/activity`),
 
   repos: (projectId: string) => json<Repo[]>(`/projects/${projectId}/repos`),
   addRepo: (

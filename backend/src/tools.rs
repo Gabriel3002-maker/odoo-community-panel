@@ -122,6 +122,15 @@ pub async fn shell(
         .open_shell(&env.name, &env.db_password)
         .await
         .map_err(docker_error)?;
+    crate::activity::record(
+        &s,
+        env.project_id,
+        Some(&env),
+        Some(asked_by),
+        "shell",
+        "abrio una terminal",
+    )
+    .await;
     Ok(ws.on_upgrade(move |socket| terminal(s, socket, shell, asked_by, id)))
 }
 

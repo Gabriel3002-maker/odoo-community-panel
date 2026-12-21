@@ -365,7 +365,8 @@ pub async fn create(
     if env.status != "running" || s.orchestrator.status(&env.name).await != "running" {
         return Err(AppError::BadRequest("el entorno no esta en ejecucion".into()));
     }
-    start_backup(&s, env, "manual").await?;
+    start_backup(&s, env.clone(), "manual").await?;
+    crate::activity::record(&s, env.project_id, Some(&env), Some(user), "backup", "creo un respaldo").await;
     Ok(Json(json!({ "started": true })))
 }
 
@@ -425,6 +426,8 @@ pub async fn restore(
     }
     ensure_idle(&s, &target).await?;
     let job = open_job(&s, &target, "restore").await?;
+    let detail = format!("restauro en {} el respaldo de {}", target.branch, source.branch);
+    crate::activity::record(&s, target.project_id, Some(&target), Some(user), "restore", detail).await;
     tokio::spawn(restore_task(s.clone(), source, b, target, job));
     Ok(Json(json!({ "restoring": true })))
 }

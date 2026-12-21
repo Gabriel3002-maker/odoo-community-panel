@@ -9,6 +9,7 @@ import BranchNotice from "./BranchNotice";
 import IdleStop from "./IdleStop";
 import Icon from "./icons";
 import LogActions from "./LogActions";
+import MergeCard from "./MergeCard";
 import { api, Build, Deployment, Environment, Repo } from "./api";
 import { can, Role } from "./access";
 
@@ -191,6 +192,10 @@ export default function EnvPane({ env, projectId, role, onChanged, onDeleted, on
           </button>
         ))}
       </nav>
+
+      {tab === "history" && env.stage !== "development" && allowed("develop") && (
+        <MergeCard env={env} projectId={projectId} onError={onError} />
+      )}
 
       {tab === "history" && (
         <History
