@@ -102,6 +102,7 @@ export default function ProjectsPage({ onOpen, onLogout }: Props) {
             <option>17.0</option>
             <option>18.0</option>
             <option>19.0</option>
+            <option>20.0</option>
           </select>
           <input
             placeholder="rama de produccion"

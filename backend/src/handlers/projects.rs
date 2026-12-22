@@ -67,9 +67,9 @@ pub async fn create_project(
         ));
     }
     let version = req.odoo_version.unwrap_or_else(|| "17.0".into());
-    if !["16.0", "17.0", "18.0", "19.0"].contains(&version.as_str()) {
+    if !["16.0", "17.0", "18.0", "19.0", "20.0"].contains(&version.as_str()) {
         return Err(AppError::BadRequest(
-            "odoo_version soportada: 16.0, 17.0, 18.0, 19.0".into(),
+            "odoo_version soportada: 16.0, 17.0, 18.0, 19.0, 20.0".into(),
         ));
     }
     let branch = req

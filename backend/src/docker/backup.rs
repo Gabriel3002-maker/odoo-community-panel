@@ -115,10 +115,11 @@ impl Orchestrator {
         mounts: Vec<String>,
     ) -> Result<(i64, String), bollard::errors::Error> {
         let short = Uuid::new_v4().simple().to_string()[..8].to_string();
+        let pg_image = self.postgres_image_of(name).await;
         self.run_in_env(
             name,
             &format!("odoo-{name}-backup-{short}"),
-            &self.config.postgres_image.clone(),
+            &pg_image,
             [
                 vec![
                     format!("HOST={}", db_name(name)),

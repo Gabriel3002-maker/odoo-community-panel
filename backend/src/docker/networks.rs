@@ -128,6 +128,18 @@ impl Orchestrator {
         Ok(())
     }
 
+    /// The Postgres image an environment's database runs on, so that the tools that dump or restore it
+    /// are the same major version as its server. The default image when the container cannot be read.
+    pub async fn postgres_image_of(&self, name: &str) -> String {
+        match self.docker.inspect_container(&db_name(name), None).await {
+            Ok(c) => c
+                .config
+                .and_then(|c| c.image)
+                .unwrap_or_else(|| self.config.postgres_image.clone()),
+            Err(_) => self.config.postgres_image.clone(),
+        }
+    }
+
     /// Where an environment's containers talk to each other: where its database is.
     pub async fn network_of(&self, name: &str) -> Result<String, Error> {
         if !self.isolates() {

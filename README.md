@@ -6,7 +6,7 @@ Panel al estilo de odoo.sh para **Odoo Community**, instalado en tu propio servi
 
 ## Que hace
 
-- Proyectos con entornos de produccion, staging (copia neutralizada de produccion) y desarrollo. Odoo 16, 17, 18 y 19.
+- Proyectos con entornos de produccion, staging (copia neutralizada de produccion) y desarrollo. Odoo 16, 17, 18, 19 y 20.
 - Repositorios de GitHub: cada commit se construye en una base desechable y se despliega si pasa, o actualiza directamente la base (modo rapido).
 - Historial con el motivo de cada fallo y logs descargables.
 - Consola, editor de codigo con commit y push, monitor de recursos.

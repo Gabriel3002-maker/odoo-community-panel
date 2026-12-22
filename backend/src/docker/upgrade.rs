@@ -133,7 +133,10 @@ impl Orchestrator {
             return Ok((code, log));
         }
 
-        self.ensure_image(&self.config.postgres_image).await?;
+        // The copy lives on the Postgres of the target version, which is the same or newer than the
+        // source's, and pg_dump of that version reads both.
+        let pg_image = self.config.postgres_for(version);
+        self.ensure_image(&pg_image).await?;
         let network = self.network_of(name).await?;
         let result = async {
             self.docker
@@ -143,7 +146,7 @@ impl Orchestrator {
                         platform: None,
                     }),
                     ContainerConfig {
-                        image: Some(self.config.postgres_image.clone()),
+                        image: Some(pg_image.clone()),
                         env: Some(vec![
                             "POSTGRES_DB=postgres".into(),
                             "POSTGRES_USER=odoo".into(),
@@ -165,7 +168,7 @@ impl Orchestrator {
                 .run_in_env(
                     name,
                     &format!("odoo-{name}-upg-copy-{short}"),
-                    &self.config.postgres_image.clone(),
+                    &pg_image,
                     vec![
                         format!("SRC={}", db_name(name)),
                         format!("SRC_PW={db_password}"),

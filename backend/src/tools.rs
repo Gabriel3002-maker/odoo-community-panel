@@ -224,6 +224,7 @@ fn next_version(version: &str) -> Option<&'static str> {
         "16.0" => Some("17.0"),
         "17.0" => Some("18.0"),
         "18.0" => Some("19.0"),
+        "19.0" => Some("20.0"),
         _ => None,
     }
 }

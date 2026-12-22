@@ -17,6 +17,15 @@ pub fn odoo_name(name: &str) -> String {
     format!("odoo-{name}")
 }
 
+/// Odoo 19 and later no longer load demo data by default, so they do not take the flag.
+fn without_demo_flag(odoo_version: &str) -> &'static str {
+    if crate::config::odoo_major(odoo_version) >= 19 {
+        ""
+    } else {
+        "--without-demo=all"
+    }
+}
+
 pub fn db_name(name: &str) -> String {
     format!("odoo-{name}-db")
 }
@@ -463,7 +472,8 @@ impl Orchestrator {
     ) -> Result<String, bollard::errors::Error> {
         let network = self.ensure_project_network(project).await?;
         let odoo_image = format!("odoo:{odoo_version}");
-        self.ensure_image(&self.config.postgres_image).await?;
+        let pg_image = self.config.postgres_for(odoo_version);
+        self.ensure_image(&pg_image).await?;
         self.ensure_image(&odoo_image).await?;
 
         let db = db_name(name);
@@ -475,7 +485,7 @@ impl Orchestrator {
                     platform: None,
                 }),
                 ContainerConfig {
-                    image: Some(self.config.postgres_image.clone()),
+                    image: Some(pg_image),
                     env: Some(vec![
                         "POSTGRES_DB=postgres".into(),
                         "POSTGRES_USER=odoo".into(),
@@ -655,12 +665,7 @@ impl Orchestrator {
         lang: &str,
     ) -> Result<(i64, String), bollard::errors::Error> {
         let short = uuid::Uuid::new_v4().simple().to_string()[..8].to_string();
-        // Odoo 19 no longer loads demo data by default.
-        let nodemo = if odoo_version.starts_with("19") {
-            ""
-        } else {
-            "--without-demo=all"
-        };
+        let nodemo = without_demo_flag(odoo_version);
         self.run_in_env(
             name,
             &format!("odoo-{name}-createdb-{short}"),
@@ -902,8 +907,9 @@ impl Orchestrator {
     ) -> Result<(i64, String), bollard::errors::Error> {
         let image = format!("odoo:{odoo_version}");
         let network = self.network_of(name).await?;
+        let pg_image = self.config.postgres_for(odoo_version);
         self.ensure_image(&image).await?;
-        self.ensure_image(&self.config.postgres_image).await?;
+        self.ensure_image(&pg_image).await?;
 
         let short = uuid::Uuid::new_v4().simple().to_string()[..8].to_string();
         let pg = format!("odoo-{name}-bpg-{short}");
@@ -922,7 +928,7 @@ impl Orchestrator {
                         platform: None,
                     }),
                     ContainerConfig {
-                        image: Some(self.config.postgres_image.clone()),
+                        image: Some(pg_image.clone()),
                         env: Some(vec![
                             "POSTGRES_DB=postgres".into(),
                             "POSTGRES_USER=odoo".into(),
@@ -987,10 +993,11 @@ impl Orchestrator {
         dst_pw: &str,
     ) -> Result<(i64, String), bollard::errors::Error> {
         let short = uuid::Uuid::new_v4().simple().to_string()[..8].to_string();
+        let pg_image = self.postgres_image_of(dst).await;
         self.run_in_env(
             dst,
             &format!("odoo-{dst}-copy-{short}"),
-            &self.config.postgres_image.clone(),
+            &pg_image,
             vec![
                 format!("SRC={}", db_name(src)),
                 format!("DST={}", db_name(dst)),
@@ -1211,5 +1218,20 @@ impl Orchestrator {
             }
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::without_demo_flag;
+
+    #[test]
+    fn demo_data_flag_depends_on_the_odoo_version() {
+        for old in ["16.0", "17.0", "18.0"] {
+            assert_eq!(without_demo_flag(old), "--without-demo=all");
+        }
+        for new in ["19.0", "20.0", "21.0"] {
+            assert_eq!(without_demo_flag(new), "");
+        }
     }
 }

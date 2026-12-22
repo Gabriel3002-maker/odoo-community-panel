@@ -3,7 +3,7 @@ import { api, Deployment, Environment } from "./api";
 import LogActions from "./LogActions";
 
 // Versions the panel can run, oldest first.
-const VERSIONS = ["16.0", "17.0", "18.0", "19.0"];
+const VERSIONS = ["16.0", "17.0", "18.0", "19.0", "20.0"];
 
 const STATUS: Record<string, string> = { running: "en curso...", success: "migro sin errores", failed: "fallo" };
 

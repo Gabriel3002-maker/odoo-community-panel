@@ -10,6 +10,8 @@ pub struct Config {
     pub docker_network: String,
     pub odoo_image: String,
     pub postgres_image: String,
+    /// Postgres for Odoo 20 and later, which needs PostgreSQL 16 or newer.
+    pub postgres_image_20: String,
     /// "https" when the proxy in front of the environments terminates TLS.
     pub public_scheme: String,
     /// ALLOW_REGISTRATION=false: accounts are only made with `create-user`.
@@ -32,6 +34,11 @@ pub struct Config {
 
 const DEFAULT_SECRET: &str = "change-me-in-production";
 
+/// The number before the dot of an Odoo version ("19.0" is 19); 0 when it is not a number.
+pub fn odoo_major(odoo_version: &str) -> u32 {
+    odoo_version.split('.').next().and_then(|m| m.parse().ok()).unwrap_or(0)
+}
+
 impl Config {
     pub fn from_env() -> Self {
         let get = |k: &str, d: &str| env::var(k).unwrap_or_else(|_| d.to_string());
@@ -44,6 +51,7 @@ impl Config {
             docker_network: get("DOCKER_NETWORK", "odoo_community_net"),
             odoo_image: get("ODOO_IMAGE", "odoo:17.0"),
             postgres_image: get("POSTGRES_IMAGE", "postgres:15-alpine"),
+            postgres_image_20: get("POSTGRES_IMAGE_20", "postgres:16-alpine"),
             public_scheme: get("PUBLIC_SCHEME", "http"),
             allow_registration: get("ALLOW_REGISTRATION", "true") != "false",
             proxy_container: Some(get("PROXY_CONTAINER", "")).filter(|name| !name.is_empty()),
@@ -53,6 +61,15 @@ impl Config {
             odoo_cpus: get("ODOO_CPUS", "1.5").parse().unwrap_or(1.5),
             ssh_port: get("SSH_PORT", "2222").parse().unwrap_or(2222),
             ssh_host: Some(get("SSH_HOST", "")).filter(|h| !h.is_empty()),
+        }
+    }
+
+    /// The Postgres image a new database of this Odoo version is made with.
+    pub fn postgres_for(&self, odoo_version: &str) -> String {
+        if odoo_major(odoo_version) >= 20 {
+            self.postgres_image_20.clone()
+        } else {
+            self.postgres_image.clone()
         }
     }
 
@@ -102,5 +119,20 @@ mod tests {
             c.public_url = given.into();
             assert_eq!(c.panel_url(), want, "{given}");
         }
+    }
+
+    #[test]
+    fn odoo_20_gets_a_newer_postgres() {
+        let mut c = Config::from_env();
+        c.postgres_image = "postgres:15-alpine".into();
+        c.postgres_image_20 = "postgres:16-alpine".into();
+        for old in ["16.0", "17.0", "18.0", "19.0"] {
+            assert_eq!(c.postgres_for(old), "postgres:15-alpine", "{old}");
+        }
+        for new in ["20.0", "21.0"] {
+            assert_eq!(c.postgres_for(new), "postgres:16-alpine", "{new}");
+        }
+        assert_eq!(odoo_major("19.0"), 19);
+        assert_eq!(odoo_major("master"), 0);
     }
 }
