@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, Environment, Me, Project, Stage, UnauthorizedError } from "./api";
 import { can, Role } from "./access";
+import { confirmByName } from "./confirmByName";
 import Activity from "./Activity";
 import Team from "./Team";
 import BranchPicker from "./BranchPicker";
@@ -206,7 +207,13 @@ export default function ProjectView({ projectId, onBack, onLogout }: Props) {
             <button
               className="danger"
               onClick={async () => {
-                if (!confirm(`Eliminar el proyecto ${project.name} y TODOS sus entornos?`)) return;
+                if (
+                  !confirmByName(
+                    `Eliminar el proyecto ${project.name}, TODOS sus entornos, sus bases de datos y sus respaldos.`,
+                    project.name,
+                  )
+                )
+                  return;
                 try {
                   await api.deleteProject(projectId);
                   onBack();

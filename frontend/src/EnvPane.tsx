@@ -13,6 +13,7 @@ import LogActions from "./LogActions";
 import MergeCard from "./MergeCard";
 import { api, Build, Deployment, Environment, Repo } from "./api";
 import { can, Role } from "./access";
+import { confirmByName } from "./confirmByName";
 
 // The code editor is large: it is only downloaded when its tab is opened.
 const Editor = lazy(() => import("./Editor"));
@@ -368,7 +369,13 @@ export default function EnvPane({ env, projectId, role, onChanged, onDeleted, on
                 className="danger"
                 disabled={busy}
                 onClick={() => {
-                  if (!confirm(`Eliminar el entorno ${env.branch} y sus datos?`)) return;
+                  if (
+                    !confirmByName(
+                      `Eliminar el entorno ${env.branch} con su base de datos, sus archivos y sus respaldos.`,
+                      env.name,
+                    )
+                  )
+                    return;
                   setBusy(true);
                   api
                     .removeEnvironment(env.id)
