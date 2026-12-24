@@ -157,6 +157,8 @@ pub async fn add_repo(
         token: Set(clean_token(req.token)),
         webhook_secret: Set(random_secret()),
         run_tests: Set(req.run_tests.unwrap_or(false)),
+        hook_at: Set(None),
+        hook_event: Set(None),
         created_at: Set(chrono::Utc::now()),
     }
     .insert(&s.db)
@@ -439,6 +441,101 @@ pub async fn deployments(
     Ok(Json(items))
 }
 
+/// "hace 5 min", for how long ago something happened.
+fn ago(secs: i64) -> String {
+    match secs {
+        ..=59 => "hace unos segundos".into(),
+        60..=3599 => format!("hace {} min", secs / 60),
+        3600..=86399 => format!("hace {} h", secs / 3600),
+        _ => format!("hace {} dias", secs / 86400),
+    }
+}
+
+fn check(name: &str, ok: Option<bool>, detail: impl Into<String>) -> Value {
+    json!({ "name": name, "ok": ok, "detail": detail.into() })
+}
+
+/// Tries the repository with its token and says what works, without changing anything: reading,
+/// the branch, writing, and whether GitHub has ever called the webhook. `ok: null` is a warning.
+pub async fn test_repo(
+    State(s): State<AppState>,
+    AuthUser(user): AuthUser,
+    Path((id, repo_id)): Path<(Uuid, Uuid)>,
+) -> Result<Json<Value>, AppError> {
+    access::project(&s, user, id, Action::Manage).await?;
+    let r = repo_of(&s, id, repo_id).await?;
+    let token = r.token.as_deref();
+    let mut checks = Vec::new();
+
+    match crate::github::branches(&r.repo_url, token).await {
+        Ok(heads) => {
+            checks.push(check(
+                "Lectura",
+                Some(true),
+                format!("el repositorio responde y tiene {} ramas", heads.len()),
+            ));
+            if heads.contains_key(&r.branch) {
+                checks.push(check(
+                    &format!("Rama {}", r.branch),
+                    Some(true),
+                    "existe en el repositorio",
+                ));
+            } else {
+                let some: Vec<&str> = heads.keys().take(6).map(String::as_str).collect();
+                checks.push(check(
+                    &format!("Rama {}", r.branch),
+                    Some(false),
+                    format!("no existe en el repositorio; las que hay son: {}", some.join(", ")),
+                ));
+            }
+        }
+        Err(e) => checks.push(check("Lectura", Some(false), e)),
+    }
+
+    checks.push(match token {
+        None => check(
+            "Escritura",
+            None,
+            "sin token solo se leen repositorios publicos, y el panel no podra crear ramas ni fusionar",
+        ),
+        Some(t) => match crate::github::access(&r.repo_url, t).await {
+            Ok(crate::github::Access::Write) => check(
+                "Escritura",
+                Some(true),
+                "GitHub indica que se puede escribir (con un token de permisos finos, solo se confirma al crear una rama)",
+            ),
+            Ok(crate::github::Access::ReadOnly) => check(
+                "Escritura",
+                Some(false),
+                "el token solo puede leer: para commit, ramas y fusiones necesita Contents: Read and write",
+            ),
+            Ok(crate::github::Access::Unknown) => check("Escritura", None, "GitHub no informa de los permisos del token"),
+            Ok(crate::github::Access::Refused(why)) => check("Escritura", Some(false), why),
+            Err(e) => check("Escritura", Some(false), e),
+        },
+    });
+
+    checks.push(match (r.hook_at, r.hook_event) {
+        (Some(at), event) => check(
+            "Webhook",
+            Some(true),
+            format!(
+                "GitHub aviso {} ({})",
+                ago((chrono::Utc::now() - at).num_seconds().max(0)),
+                event.unwrap_or_default()
+            ),
+        ),
+        (None, _) => check(
+            "Webhook",
+            None,
+            "GitHub no ha avisado todavia. Sin webhook el panel igual revisa el repositorio cada poco, solo que con retraso",
+        ),
+    });
+
+    let ok = checks.iter().all(|c| c["ok"] != json!(false));
+    Ok(Json(json!({ "ok": ok, "checks": checks })))
+}
+
 fn valid_signature(secret: &str, headers: &HeaderMap, body: &[u8]) -> bool {
     let Some(sig) = headers
         .get("x-hub-signature-256")
@@ -472,6 +569,16 @@ pub async fn github_webhook(
         .get("x-github-event")
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
+    // Only a call with the right signature counts: it is what the "Probar" button reports.
+    repo::ActiveModel {
+        id: Set(target.id),
+        hook_at: Set(Some(chrono::Utc::now())),
+        hook_event: Set(Some(event.chars().take(40).collect())),
+        ..Default::default()
+    }
+    .update(&s.db)
+    .await
+    .ok();
     match event {
         "ping" => Ok(Json(json!({ "ok": true, "event": "ping" }))),
         "push" => {
@@ -537,6 +644,17 @@ pub async fn github_webhook(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn says_how_long_ago() {
+        assert_eq!(ago(0), "hace unos segundos");
+        assert_eq!(ago(59), "hace unos segundos");
+        assert_eq!(ago(60), "hace 1 min");
+        assert_eq!(ago(3599), "hace 59 min");
+        assert_eq!(ago(3600), "hace 1 h");
+        assert_eq!(ago(86399), "hace 23 h");
+        assert_eq!(ago(86400 * 3), "hace 3 dias");
+    }
 
     #[test]
     fn repo_urls() {

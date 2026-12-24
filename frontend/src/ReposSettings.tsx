@@ -1,5 +1,26 @@
 import { FormEvent, useCallback, useEffect, useState } from "react";
-import { api, Repo } from "./api";
+import { api, Repo, RepoTest } from "./api";
+
+/** The findings of one test, a line each: OK, Falla or Aviso. */
+function TestResult({ result }: { result: RepoTest }) {
+  return (
+    <>
+      <p className={result.ok ? "repo-test-ok" : "repo-test-bad"}>
+        <b>{result.ok ? "Todo lo que se puede comprobar funciona." : "Hay algo que arreglar."}</b>
+      </p>
+      <ul className="repo-test">
+        {result.checks.map((c) => (
+          <li key={c.name}>
+            <b className={c.ok === true ? "ok" : c.ok === false ? "fail" : "warn"}>
+              {c.ok === true ? "OK" : c.ok === false ? "Falla" : "Aviso"}
+            </b>{" "}
+            {c.name}: <span className="muted">{c.detail}</span>
+          </li>
+        ))}
+      </ul>
+    </>
+  );
+}
 
 interface FormProps {
   repo?: Repo;
@@ -60,6 +81,23 @@ export default function ReposSettings({ projectId, onError }: { projectId: strin
   const [adding, setAdding] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // What each repository's "Probar" found; "running" while it asks GitHub.
+  const [tests, setTests] = useState<Record<string, RepoTest | "running">>({});
+
+  const test = async (repoId: string) => {
+    setTests((t) => ({ ...t, [repoId]: "running" }));
+    try {
+      const result = await api.testRepo(projectId, repoId);
+      setTests((t) => ({ ...t, [repoId]: result }));
+    } catch (err) {
+      setTests((t) => {
+        const rest = { ...t };
+        delete rest[repoId];
+        return rest;
+      });
+      onError(err);
+    }
+  };
 
   const load = useCallback(async () => {
     try {
@@ -133,6 +171,9 @@ export default function ReposSettings({ projectId, onError }: { projectId: strin
                   {r.run_tests && <span className="badge">tests</span>}
                 </div>
                 <div className="row">
+                  <button className="link" disabled={tests[r.id] === "running"} onClick={() => test(r.id)}>
+                    {tests[r.id] === "running" ? "Probando..." : "Probar"}
+                  </button>
                   <button className="link" onClick={() => setEditingId(r.id)}>
                     Editar
                   </button>
@@ -147,6 +188,7 @@ export default function ReposSettings({ projectId, onError }: { projectId: strin
                   </button>
                 </div>
               </div>
+              {typeof tests[r.id] === "object" && <TestResult result={tests[r.id] as RepoTest} />}
               <details>
                 <summary>Webhook de GitHub de {r.dir}</summary>
                 <p className="muted">

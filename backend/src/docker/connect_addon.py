@@ -8,6 +8,11 @@ import time
 from odoo import SUPERUSER_ID, http
 from odoo.http import request
 
+try:
+    from odoo.http import db_list  # Odoo 16 to 19
+except ImportError:
+    from odoo.http.router import db_list  # Odoo 20 moved it out of the package's namespace
+
 _used = {}
 
 
@@ -21,7 +26,7 @@ class OdooPanelConnect(http.Controller):
         if not secret or not hmac.compare_digest(expected, sig) or not exp.isdigit() or int(exp) < now:
             return request.make_response('Enlace no valido o caducado. Vuelve a pulsar CONNECT.', status=403)
 
-        dbs = http.db_list(force=True)
+        dbs = db_list(force=True)
         if not dbs:
             return request.redirect('/web/database/selector')
         if request.db != dbs[0]:

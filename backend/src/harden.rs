@@ -1,6 +1,6 @@
 //! When the panel starts, environments made by an earlier version get the memory and CPU limits,
-//! have Odoo's database manager closed and move to their project's network. Afterwards the proxy is
-//! kept joined to those networks.
+//! have Odoo's database manager closed, find the modules that sit in deeper folders of a repo and
+//! move to their project's network. Afterwards the proxy is kept joined to those networks.
 
 use crate::{handlers::instances::panel_secret, models::instance, AppState};
 use sea_orm::EntityTrait;
@@ -32,6 +32,10 @@ async fn upgrade_environments(s: &AppState) {
             return;
         }
     };
+    // Before any Odoo is made again, so that they start with today's CONNECT module.
+    if let Err(e) = s.orchestrator.refresh_panel_addon().await {
+        log::warn!("no se pudo actualizar el modulo de CONNECT: {e}");
+    }
     for env in envs {
         if env.status == "provisioning" {
             continue;
@@ -45,8 +49,8 @@ async fn upgrade_environments(s: &AppState) {
                 false
             }
         };
-        let open = s.orchestrator.open_db_manager(&env.name).await;
-        let running = match open {
+        let stale = s.orchestrator.stale_start(&env.name).await;
+        let running = match stale {
             Some(running) => Some(running),
             None if moved => Some(s.orchestrator.status(&env.name).await != "exited"),
             None => None,

@@ -87,6 +87,8 @@ pub async fn init(config: &Config) -> anyhow::Result<DatabaseConnection> {
         "ALTER TABLE builds ADD COLUMN IF NOT EXISTS commit_author text",
         "ALTER TABLE deployments ADD COLUMN IF NOT EXISTS commit_message text",
         "ALTER TABLE deployments ADD COLUMN IF NOT EXISTS commit_author text",
+        "ALTER TABLE repos ADD COLUMN IF NOT EXISTS hook_at timestamptz",
+        "ALTER TABLE repos ADD COLUMN IF NOT EXISTS hook_event text",
         "ALTER TABLE instances ADD COLUMN IF NOT EXISTS project_id uuid",
         "ALTER TABLE instances ADD COLUMN IF NOT EXISTS stage text NOT NULL DEFAULT 'production'",
         "ALTER TABLE instances ADD COLUMN IF NOT EXISTS branch text NOT NULL DEFAULT 'main'",

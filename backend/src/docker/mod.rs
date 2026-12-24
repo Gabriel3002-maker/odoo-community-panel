@@ -35,10 +35,25 @@ pub fn addons_volume(name: &str) -> String {
 }
 
 // Odoo only scans direct children of an addons dir: single-module repos live in
-// /mnt/extra-addons itself, collection repos (modules in subfolders) are added as extra paths.
+// /mnt/extra-addons itself, collection repos (modules in subfolders) are added as extra paths, and
+// so is the folder of any module found deeper (apps/odoo/addons/<module> in a monorepo).
 const ODOO_START_SCRIPT: &str = r#"AP=/mnt/extra-addons
 for d in /mnt/extra-addons/*/; do
   if [ -d "$d" ] && [ ! -f "${d}__manifest__.py" ]; then AP="$AP,${d%/}"; fi
+done
+DEEP=$(python3 - <<'PY'
+import os
+found = set()
+for root, dirs, files in os.walk('/mnt/extra-addons'):
+    dirs[:] = [d for d in dirs if not d.startswith('.') and d != 'node_modules']
+    if '__manifest__.py' in files:
+        found.add(os.path.dirname(root))
+        dirs[:] = []
+print(' '.join(sorted(found)))
+PY
+)
+for p in $DEEP; do
+  case ",$AP," in *",$p,"*) ;; *) AP="$AP,$p" ;; esac
 done
 SW=""
 if [ -d /opt/odoo-panel/odoo_panel_connect ]; then
@@ -612,6 +627,12 @@ impl Orchestrator {
             self.start_odoo(name).await?;
         }
         Ok(())
+    }
+
+    /// Writes today's CONNECT module into the volume every environment shares. Odoo reads it when it
+    /// starts, so the Odoo that are already running need a restart to use it.
+    pub async fn refresh_panel_addon(&self) -> Result<(), bollard::errors::Error> {
+        self.install_panel_addon("panel").await
     }
 
     async fn install_panel_addon(&self, name: &str) -> Result<(), bollard::errors::Error> {

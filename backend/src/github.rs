@@ -53,6 +53,49 @@ pub fn api_path(repo_url: &str) -> Option<String> {
     (clean(owner) && clean(repo) && parts.next().is_none()).then(|| format!("{owner}/{repo}"))
 }
 
+/// What GitHub says the token can do on a repository.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Access {
+    Write,
+    ReadOnly,
+    /// GitHub answered but did not say.
+    Unknown,
+    Refused(String),
+}
+
+/// Asks the REST API about the repository with the token, without changing anything.
+pub async fn access(repo_url: &str, token: &str) -> Result<Access, String> {
+    let path = api_path(repo_url).ok_or("solo se pueden usar repositorios de github.com")?;
+    let res = reqwest::Client::new()
+        .get(format!("https://api.github.com/repos/{path}"))
+        .bearer_auth(token)
+        .header("User-Agent", "odoo-community")
+        .header("Accept", "application/vnd.github+json")
+        .timeout(Duration::from_secs(20))
+        .send()
+        .await
+        .map_err(|e| format!("no se pudo contactar GitHub: {e}"))?;
+    let status = res.status().as_u16();
+    let text = res.text().await.unwrap_or_default();
+    Ok(access_from(status, &text))
+}
+
+fn access_from(status: u16, body: &str) -> Access {
+    match status {
+        200 => {
+            let v: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+            match v["permissions"]["push"].as_bool() {
+                Some(true) => Access::Write,
+                Some(false) => Access::ReadOnly,
+                None => Access::Unknown,
+            }
+        }
+        401 => Access::Refused("GitHub no acepta el token (vencido o mal copiado)".into()),
+        403 | 404 => Access::Refused("el token no tiene acceso a este repositorio".into()),
+        _ => Access::Refused(format!("GitHub respondio {status}")),
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Merged {
     /// The branch took the other's commits.
@@ -218,6 +261,23 @@ mod tests {
         assert!(merge_outcome(404, r#"{"message":"Not Found"}"#)
             .unwrap_err()
             .contains("permiso de escritura"));
+    }
+
+    #[test]
+    fn access_comes_from_the_permissions_github_reports() {
+        assert_eq!(
+            access_from(200, r#"{"permissions":{"push":true,"pull":true}}"#),
+            Access::Write
+        );
+        assert_eq!(
+            access_from(200, r#"{"permissions":{"push":false,"pull":true}}"#),
+            Access::ReadOnly
+        );
+        assert_eq!(access_from(200, r#"{"name":"x"}"#), Access::Unknown);
+        assert_eq!(access_from(200, "no es json"), Access::Unknown);
+        assert!(matches!(access_from(401, "{}"), Access::Refused(m) if m.contains("token")));
+        assert!(matches!(access_from(404, "{}"), Access::Refused(m) if m.contains("acceso")));
+        assert!(matches!(access_from(500, "{}"), Access::Refused(m) if m.contains("500")));
     }
 
     #[test]

@@ -191,6 +191,7 @@ async fn main() -> anyhow::Result<()> {
             "/projects/:id/repos/:repo_id",
             axum::routing::put(handlers::repo::update_repo).delete(handlers::repo::delete_repo),
         )
+        .route("/projects/:id/repos/:repo_id/test", post(handlers::repo::test_repo))
         .route(
             "/instances/:id",
             get(handlers::instances::get).delete(handlers::instances::delete),

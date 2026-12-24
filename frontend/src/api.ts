@@ -59,6 +59,12 @@ export interface Account {
   projects: number;
 }
 
+/** What the "Probar" button of a repository found. `ok: null` is a warning, not a failure. */
+export interface RepoTest {
+  ok: boolean;
+  checks: { name: string; ok: boolean | null; detail: string }[];
+}
+
 export interface Repo {
   id: string;
   repo_url: string;
@@ -317,6 +323,8 @@ export const api = {
   ) => json<Repo>(`/projects/${projectId}/repos/${repoId}`, { method: "PUT", body: JSON.stringify(body) }),
   removeRepo: (projectId: string, repoId: string) =>
     json(`/projects/${projectId}/repos/${repoId}`, { method: "DELETE" }),
+  testRepo: (projectId: string, repoId: string) =>
+    json<RepoTest>(`/projects/${projectId}/repos/${repoId}/test`, { method: "POST" }),
 
   createDatabase: (id: string, email: string, password: string) =>
     post(`/instances/${id}/database`, { email, password }),

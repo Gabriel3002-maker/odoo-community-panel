@@ -48,12 +48,13 @@ impl Orchestrator {
         Ok(())
     }
 
-    /// Whether this Odoo container was made before the database manager was closed, and whether it
-    /// is running. `None` if there is no such container or it is already up to date.
-    pub async fn open_db_manager(&self, name: &str) -> Option<bool> {
+    /// Whether this Odoo container was made with an older start script than today's (database manager
+    /// still open, modules in deeper folders not found...), and whether it is running. `None` if there
+    /// is no such container or it is already up to date.
+    pub async fn stale_start(&self, name: &str) -> Option<bool> {
         let info = self.docker.inspect_container(&odoo_name(name), None).await.ok()?;
         let script = info.config?.entrypoint.unwrap_or_default().join(" ");
-        if script.contains("list_db") {
+        if script.ends_with(super::ODOO_START_SCRIPT) {
             return None;
         }
         Some(info.state.and_then(|s| s.running) == Some(true))
