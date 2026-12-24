@@ -72,6 +72,7 @@ export interface Repo {
   branch: string;
   has_token: boolean;
   run_tests: boolean;
+  addons_dir: string;
   webhook_url: string;
   webhook_secret: string;
 }
@@ -314,12 +315,12 @@ export const api = {
   repos: (projectId: string) => json<Repo[]>(`/projects/${projectId}/repos`),
   addRepo: (
     projectId: string,
-    body: { repo_url: string; branch: string; token?: string; run_tests: boolean },
+    body: { repo_url: string; branch: string; token?: string; run_tests: boolean; addons_dir: string },
   ) => post<Repo>(`/projects/${projectId}/repos`, body),
   updateRepo: (
     projectId: string,
     repoId: string,
-    body: { branch: string; token?: string; run_tests: boolean },
+    body: { branch: string; token?: string; run_tests: boolean; addons_dir: string },
   ) => json<Repo>(`/projects/${projectId}/repos/${repoId}`, { method: "PUT", body: JSON.stringify(body) }),
   removeRepo: (projectId: string, repoId: string) =>
     json(`/projects/${projectId}/repos/${repoId}`, { method: "DELETE" }),

@@ -59,6 +59,7 @@ fn repo_json(s: &AppState, r: &repo::Model) -> Value {
         "branch": r.branch,
         "has_token": r.token.is_some(),
         "run_tests": r.run_tests,
+        "addons_dir": r.addons_dir.clone().unwrap_or_default(),
         "webhook_url": format!("{}/webhooks/github/{}", s.config.public_url.trim_end_matches('/'), r.id),
         "webhook_secret": r.webhook_secret,
     })
@@ -92,12 +93,37 @@ fn checked_branch(b: Option<String>) -> Result<Option<String>, AppError> {
     }
 }
 
+/// The folder of a repo that holds its modules, as a clean relative path ("apps/odoo/addons").
+/// Empty means "look everywhere", which is `None`.
+fn checked_addons_dir(dir: Option<String>) -> Result<Option<String>, AppError> {
+    let Some(dir) = dir else {
+        return Ok(None);
+    };
+    let dir = dir.trim().trim_start_matches("./").trim_matches('/');
+    if dir.is_empty() {
+        return Ok(None);
+    }
+    let segment_ok = |s: &str| {
+        !s.is_empty()
+            && !s.starts_with('.')
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    };
+    if dir.len() > 200 || !dir.split('/').all(segment_ok) {
+        return Err(AppError::BadRequest(
+            "carpeta de modulos invalida: usa una ruta dentro del repo como apps/odoo/addons".into(),
+        ));
+    }
+    Ok(Some(dir.to_string()))
+}
+
 #[derive(Deserialize)]
 pub struct AddRepo {
     pub repo_url: String,
     pub branch: Option<String>,
     pub token: Option<String>,
     pub run_tests: Option<bool>,
+    pub addons_dir: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -106,6 +132,8 @@ pub struct UpdateRepo {
     /// None keeps the stored token, "" removes it.
     pub token: Option<String>,
     pub run_tests: Option<bool>,
+    /// None keeps the folder, "" goes back to looking everywhere.
+    pub addons_dir: Option<String>,
 }
 
 pub async fn list_repos(
@@ -142,6 +170,7 @@ pub async fn add_repo(
     access::project(&s, user, id, Action::Manage).await?;
     let (clone_url, dir) = parse_repo(&req.repo_url)?;
     let branch = checked_branch(req.branch)?.unwrap_or_else(|| "main".into());
+    let addons_dir = checked_addons_dir(req.addons_dir)?;
     // Single-module repos are installed in a folder named after the repo, so names must be unique.
     for r in repos_of(&s, id).await? {
         let (url, d) = parse_repo(&r.repo_url)?;
@@ -157,6 +186,7 @@ pub async fn add_repo(
         token: Set(clean_token(req.token)),
         webhook_secret: Set(random_secret()),
         run_tests: Set(req.run_tests.unwrap_or(false)),
+        addons_dir: Set(addons_dir),
         hook_at: Set(None),
         hook_event: Set(None),
         created_at: Set(chrono::Utc::now()),
@@ -175,9 +205,13 @@ pub async fn update_repo(
     access::project(&s, user, id, Action::Manage).await?;
     let existing = repo_of(&s, id, repo_id).await?;
     let branch = checked_branch(req.branch)?;
+    let addons_dir = req.addons_dir.map(|d| checked_addons_dir(Some(d))).transpose()?;
     let mut m: repo::ActiveModel = existing.clone().into();
     if let Some(b) = branch {
         m.branch = Set(b);
+    }
+    if let Some(dir) = addons_dir {
+        m.addons_dir = Set(dir);
     }
     if let Some(t) = req.token {
         m.token = Set(clean_token(Some(t)));
@@ -306,6 +340,7 @@ pub(crate) async fn start_deploy(
                     keep_cloned,
                     dir: &dir,
                     token: r.token.as_deref(),
+                    addons_dir: r.addons_dir.as_deref(),
                 })
                 .await
             {
@@ -644,6 +679,31 @@ pub async fn github_webhook(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_modules_folder_is_a_clean_relative_path() {
+        let ok = |s: &str| checked_addons_dir(Some(s.into())).unwrap();
+        assert_eq!(ok("apps/odoo/addons"), Some("apps/odoo/addons".into()));
+        assert_eq!(ok("  /apps/odoo/addons/ "), Some("apps/odoo/addons".into()));
+        assert_eq!(ok("./addons"), Some("addons".into()));
+        assert_eq!(ok(""), None);
+        assert_eq!(ok("  "), None);
+        assert_eq!(ok("/"), None);
+        assert_eq!(checked_addons_dir(None).unwrap(), None);
+        for bad in [
+            "../x",
+            "a/../b",
+            "a//b",
+            ".git/x",
+            "a/.hidden",
+            "a b",
+            "a;rm -rf",
+            "~/x",
+            &"a/".repeat(120),
+        ] {
+            assert!(checked_addons_dir(Some(bad.into())).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn says_how_long_ago() {

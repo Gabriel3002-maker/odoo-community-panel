@@ -389,6 +389,7 @@ async fn run_build_task(
                 keep_cloned: false,
                 dir: &dir,
                 token: r.token.as_deref(),
+                addons_dir: r.addons_dir.as_deref(),
             })
             .await
         {

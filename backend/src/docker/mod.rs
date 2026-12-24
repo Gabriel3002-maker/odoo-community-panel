@@ -43,12 +43,30 @@ for d in /mnt/extra-addons/*/; do
 done
 DEEP=$(python3 - <<'PY'
 import os
+BASE = '/mnt/extra-addons'
+CFG = BASE + '/.panel-addons'
 found = set()
-for root, dirs, files in os.walk('/mnt/extra-addons'):
-    dirs[:] = [d for d in dirs if not d.startswith('.') and d != 'node_modules']
+def want(top):
+    try:
+        with open(os.path.join(CFG, top)) as f:
+            return [top] + [p for p in f.read().strip().split('/') if p]
+    except OSError:
+        return None
+def allowed(rel):
+    parts = [p for p in rel.split(os.sep) if p and p != '.']
+    if not parts:
+        return True
+    w = want(parts[0])
+    return w is None or parts[:len(w)] == w[:len(parts)]
+for root, dirs, files in os.walk(BASE):
+    rel = os.path.relpath(root, BASE)
+    dirs[:] = [d for d in dirs if not d.startswith('.') and d != 'node_modules' and allowed(os.path.join(rel, d))]
     if '__manifest__.py' in files:
-        found.add(os.path.dirname(root))
-        dirs[:] = []
+        parts = [p for p in rel.split(os.sep) if p and p != '.']
+        w = want(parts[0]) if parts else None
+        if w is None or len(parts) >= len(w):
+            found.add(os.path.dirname(root))
+            dirs[:] = []
 print(' '.join(sorted(found)))
 PY
 )
@@ -69,9 +87,29 @@ const DISCOVER_PY: &str = r#"
 import ast, os
 scope = os.environ.get('SCOPE', '')
 mods, paths, bad, depends = [], set(), [], {}
-for root, dirs, files in os.walk('/mnt/extra-addons'):
-    dirs[:] = [d for d in dirs if not d.startswith('.') and d != 'node_modules']
+BASE = '/mnt/extra-addons'
+def want(top):
+    # A repo can name the folder that holds its modules (see GIT_SCRIPT); otherwise it is searched whole.
+    try:
+        with open(os.path.join(BASE, '.panel-addons', top)) as f:
+            return [top] + [p for p in f.read().strip().split('/') if p]
+    except OSError:
+        return None
+def allowed(rel):
+    parts = [p for p in rel.split(os.sep) if p and p != '.']
+    if not parts:
+        return True
+    w = want(parts[0])
+    return w is None or parts[:len(w)] == w[:len(parts)]
+for root, dirs, files in os.walk(BASE):
+    rel = os.path.relpath(root, BASE)
+    dirs[:] = [d for d in dirs if not d.startswith('.') and d != 'node_modules' and allowed(os.path.join(rel, d))]
     if '__manifest__.py' in files:
+        parts = [p for p in rel.split(os.sep) if p and p != '.']
+        w = want(parts[0]) if parts else None
+        if w is not None and len(parts) < len(w):
+            # Above the configured folder: not a module of this repo, keep looking inside.
+            continue
         try:
             with open(os.path.join(root, '__manifest__.py')) as f:
                 manifest = ast.literal_eval(f.read())
@@ -360,6 +398,8 @@ pub struct GitCheckout<'a> {
     /// Folder inside the volume.
     pub dir: &'a str,
     pub token: Option<&'a str>,
+    /// Folder of the repo that holds its modules; None looks through the whole repo.
+    pub addons_dir: Option<&'a str>,
 }
 
 // Token goes in an HTTP header via argv (never in the remote URL / .git/config).
@@ -404,6 +444,13 @@ elif [ -d "$DIR/.git" ]; then
 else
   retry git -c "http.extraheader=$HDR" clone --depth 1 --branch "$BRANCH" "$REPO_URL" "$DIR"
   cd "$DIR"
+fi
+CFG=/mnt/extra-addons/.panel-addons
+mkdir -p "$CFG"
+if [ -n "$ADDONS_DIR" ]; then
+  printf '%s' "$ADDONS_DIR" > "$CFG/$DIR"
+else
+  rm -f "$CFG/$DIR"
 fi
 git log -1 --format='COMMIT_INFO %an%x09%s'
 git rev-parse HEAD"#;
@@ -1150,6 +1197,7 @@ impl Orchestrator {
             keep_cloned,
             dir,
             token,
+            addons_dir,
         } = *checkout;
         self.ensure_image(GIT_IMAGE).await?;
         let helper = format!("odoo-{name}-git-{}", uuid::Uuid::new_v4().simple());
@@ -1159,6 +1207,7 @@ impl Orchestrator {
             format!("FALLBACK={}", fallback.unwrap_or("")),
             format!("KEEP_CLONED={}", u8::from(keep_cloned)),
             format!("DIR={dir}"),
+            format!("ADDONS_DIR={}", addons_dir.unwrap_or("")),
             "GIT_TERMINAL_PROMPT=0".to_string(),
         ];
         if let Some(t) = token {

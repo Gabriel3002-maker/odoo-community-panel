@@ -25,7 +25,7 @@ function TestResult({ result }: { result: RepoTest }) {
 interface FormProps {
   repo?: Repo;
   busy: boolean;
-  onSubmit: (v: { repo_url: string; branch: string; token?: string; run_tests: boolean }) => void;
+  onSubmit: (v: { repo_url: string; branch: string; token?: string; run_tests: boolean; addons_dir: string }) => void;
   onCancel: () => void;
 }
 
@@ -34,6 +34,7 @@ function RepoForm({ repo, busy, onSubmit, onCancel }: FormProps) {
   const [branch, setBranch] = useState(repo?.branch ?? "main");
   const [token, setToken] = useState("");
   const [runTests, setRunTests] = useState(repo?.run_tests ?? false);
+  const [addonsDir, setAddonsDir] = useState(repo?.addons_dir ?? "");
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
@@ -41,6 +42,7 @@ function RepoForm({ repo, busy, onSubmit, onCancel }: FormProps) {
       repo_url: url.trim(),
       branch: branch.trim() || "main",
       run_tests: runTests,
+      addons_dir: addonsDir.trim(),
       ...(token ? { token } : {}),
     });
   };
@@ -60,6 +62,12 @@ function RepoForm({ repo, busy, onSubmit, onCancel }: FormProps) {
         placeholder={repo?.has_token ? "token (vacio = conservar)" : "token personal (repos privados / estado en commits)"}
         value={token}
         onChange={(e) => setToken(e.target.value)}
+        autoComplete="off"
+      />
+      <input
+        placeholder="carpeta de modulos (vacio = buscar en todo el repo, ej. apps/odoo/addons)"
+        value={addonsDir}
+        onChange={(e) => setAddonsDir(e.target.value)}
         autoComplete="off"
       />
       <label className="check">
@@ -155,9 +163,9 @@ export default function ReposSettings({ projectId, onError }: { projectId: strin
               repo={r}
               busy={busy}
               onCancel={() => setEditingId(null)}
-              onSubmit={({ branch, token, run_tests }) =>
+              onSubmit={({ branch, token, run_tests, addons_dir }) =>
                 guarded(async () => {
-                  await api.updateRepo(projectId, r.id, { branch, token, run_tests });
+                  await api.updateRepo(projectId, r.id, { branch, token, run_tests, addons_dir });
                   setEditingId(null);
                 })
               }
@@ -168,7 +176,8 @@ export default function ReposSettings({ projectId, onError }: { projectId: strin
                 <div>
                   <b>{r.repo_url.replace("https://github.com/", "").replace(/\.git$/, "")}</b>{" "}
                   <span className="badge">{r.branch}</span> {r.has_token && <span className="badge">token</span>}{" "}
-                  {r.run_tests && <span className="badge">tests</span>}
+                  {r.run_tests && <span className="badge">tests</span>}{" "}
+                  {r.addons_dir && <span className="badge">{r.addons_dir}</span>}
                 </div>
                 <div className="row">
                   <button className="link" disabled={tests[r.id] === "running"} onClick={() => test(r.id)}>

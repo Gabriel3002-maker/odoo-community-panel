@@ -11,6 +11,8 @@ pub struct Model {
     pub token: Option<String>,
     pub webhook_secret: String,
     pub run_tests: bool,
+    /// Folder of the repo that holds its modules (apps/odoo/addons); None looks everywhere.
+    pub addons_dir: Option<String>,
     /// When GitHub last called the repository's webhook, and with which event.
     pub hook_at: Option<DateTimeUtc>,
     pub hook_event: Option<String>,
