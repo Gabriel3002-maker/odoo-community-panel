@@ -7,7 +7,7 @@ El panel controla Docker en tu servidor y guarda credenciales. Tratalo como una 
 - **Cuentas:** las contrasenas se guardan con hash. El registro queda cerrado al instalar; las cuentas nuevas entran por invitacion de un solo uso (solo se guarda el hash del enlace, caduca a los 7 dias). Desactivar una cuenta o quitar a alguien de un proyecto surte efecto en la siguiente peticion.
 - **Roles por proyecto:** lider, desarrollador y consultor. Todas las rutas pasan por un unico control de acceso. Un usuario ajeno al proyecto recibe 404, como si no existiera. Un desarrollador no toca produccion ni la configuracion del proyecto; un consultor no tiene consola, editor ni commits.
 - **Redes:** cada proyecto tiene su propia red de Docker, y con ufw los entornos solo llegan al servidor por los puertos 80 y 443 (no por SSH). Un entorno no ve las bases ni el Odoo de otro proyecto. Los entornos de un mismo proyecto comparten red.
-- **Contenedores de Odoo:** corren como el usuario `odoo`, sin privilegios, sin `docker.sock` y con limites de memoria y CPU.
+- **Contenedores de Odoo:** corren como el usuario `odoo`, sin privilegios, sin `docker.sock` y con limites de memoria, CPU y numero de procesos (una bomba de procesos dentro de un entorno no llena el servidor). Los contenedores nuevos llevan ademas `no-new-privileges`; los que ya existian lo reciben cuando el panel los recrea.
 - **Webhooks de GitHub:** se aceptan solo con la firma HMAC correcta.
 - **Borrados:** eliminar un proyecto o un entorno pide escribir su nombre exacto en el panel.
 - **Panel:** HTTPS con certificado valido y cabecera HSTS en el sitio del panel.

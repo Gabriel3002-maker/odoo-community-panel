@@ -16,6 +16,18 @@ fn cores() -> usize {
     std::thread::available_parallelism().map_or(1, |n| n.get())
 }
 
+/// Processes and threads one container may have. Memory and CPU were limited, but a fork bomb in an
+/// environment (people run their own code there) filled the server's process table all the same.
+const PIDS_LIMIT: i64 = 2048;
+
+/// What every environment container gets besides its memory and CPU limits: the process limit above
+/// and `no-new-privileges`, which stops a setuid program inside it from gaining root.
+fn confined(mut host: HostConfig) -> HostConfig {
+    host.pids_limit = Some(PIDS_LIMIT);
+    host.security_opt = Some(vec!["no-new-privileges:true".to_string()]);
+    host
+}
+
 impl Orchestrator {
     pub(super) fn limited(&self, mut host: HostConfig, memory_mb: i64, cpus: f64) -> HostConfig {
         let (memory, nano) = resources(memory_mb, cpus, cores());
@@ -23,7 +35,7 @@ impl Orchestrator {
         // The same figure for memory plus swap: the limit is a limit.
         host.memory_swap = memory;
         host.nano_cpus = nano;
-        host
+        confined(host)
     }
 
     /// Sets the limits on an environment that already exists, without restarting it.
@@ -34,13 +46,13 @@ impl Orchestrator {
         ];
         for (container, memory_mb, cpus) in wanted {
             let (memory, nano_cpus) = resources(memory_mb, cpus, cores());
-            if memory.is_none() && nano_cpus.is_none() {
-                continue;
-            }
+            // `no-new-privileges` cannot be changed on a container that exists; it comes with the
+            // next time the panel recreates it. The process limit can.
             let options = UpdateContainerOptions::<String> {
                 memory,
                 memory_swap: memory,
                 nano_cpus,
+                pids_limit: Some(PIDS_LIMIT),
                 ..Default::default()
             };
             self.docker.update_container(&container, options).await?;
@@ -64,6 +76,13 @@ impl Orchestrator {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn environment_containers_are_confined() {
+        let host = confined(HostConfig::default());
+        assert_eq!(host.pids_limit, Some(PIDS_LIMIT));
+        assert_eq!(host.security_opt, Some(vec!["no-new-privileges:true".to_string()]));
+    }
 
     #[test]
     fn limits_are_in_docker_units_and_fit_the_server() {
