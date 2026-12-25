@@ -95,4 +95,8 @@ Antes de subir cambios: `cargo fmt --check`, `cargo clippy --workspace -- -D war
 
 ## Licencia
 
-Todos los derechos reservados. El codigo se publica para que pueda verse; ver [LICENSE](LICENSE). Si quieres probarlo o usarlo, pide permiso al titular.
+[Apache-2.0](LICENSE): puedes usarlo, modificarlo y distribuirlo, tambien en tu empresa, conservando el aviso de autoria (ver [NOTICE](NOTICE)). Se entrega tal cual, sin garantia.
+
+El proyecto lo mantiene una sola persona: los cambios entran por pull request y los aprueba el mantenedor; ver [CONTRIBUTING.md](CONTRIBUTING.md). Si tu empresa lo usa y necesita instalacion, soporte, migraciones o modulos a medida, abre una conversacion en la pagina del proyecto.
+
+El modulo `odoo_panel_connect`, que el panel instala dentro de Odoo, es LGPL-3.0. Odoo es una marca de Odoo S.A.; este proyecto no es un producto oficial de Odoo.

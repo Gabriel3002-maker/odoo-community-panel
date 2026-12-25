@@ -1,0 +1,11 @@
+Odoo Community Panel
+Copyright 2026 Gabriel3002-maker
+
+This product is licensed under the Apache License 2.0 (see LICENSE).
+
+The module odoo_panel_connect, which the panel installs inside Odoo, is licensed
+under LGPL-3.0 (see its manifest).
+
+Odoo is a trademark of Odoo S.A. This project is independent and is not an
+official Odoo product. The Apache License does not grant any right to use the
+names or marks of the author or of Odoo S.A.
