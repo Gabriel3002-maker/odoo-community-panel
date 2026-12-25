@@ -137,6 +137,28 @@ pub async fn authorize(
     allow::allows(&list, ip).then_some((env, row))
 }
 
+/// Whether a connection that signed in with `signed_in_with` may go on: the environment still has
+/// that very key (not none, not a new one) and the address is still on its list.
+fn may_continue(current_fingerprint: &str, allowed_ips: &str, signed_in_with: &str, ip: IpAddr) -> bool {
+    !current_fingerprint.is_empty()
+        && current_fingerprint == signed_in_with
+        && allow::parse_list(allowed_ips).is_ok_and(|list| allow::allows(&list, ip))
+}
+
+/// The check of `may_continue` against what the database holds now. A database error is an `Err`,
+/// not a "no": a hiccup must not drop everybody.
+async fn authorize_checked(
+    s: &AppState,
+    env: &instance::Model,
+    signed_in_with: &str,
+    ip: IpAddr,
+) -> Result<bool, sea_orm::DbErr> {
+    let Some(row) = env_ssh::Entity::find_by_id(env.id).one(&s.db).await? else {
+        return Ok(false);
+    };
+    Ok(may_continue(&row.fingerprint, &row.allowed_ips, signed_in_with, ip))
+}
+
 pub async fn run(s: AppState) {
     let port = s.config.ssh_port;
     if port == 0 {
@@ -214,6 +236,8 @@ impl Server for Door {
 
 struct Access {
     env: instance::Model,
+    /// The key this connection signed in with: a new key for the environment must end it.
+    fingerprint: String,
 }
 
 /// A shell or command that runs: where its input goes, and which Docker exec it is.
@@ -387,7 +411,7 @@ impl Handler for Conn {
             )
             .await;
         }
-        self.access = Some(Access { env });
+        self.access = Some(Access { env, fingerprint });
         Ok(Auth::Accept)
     }
 
@@ -395,8 +419,11 @@ impl Handler for Conn {
         let (Some(env), Some(ip)) = (self.env().cloned(), self.peer) else {
             return Ok(());
         };
-        // Taking the key away, changing the list of addresses or deleting the environment ends the
-        // connection within moments.
+        let Some(signed_in_with) = self.access.as_ref().map(|a| a.fingerprint.clone()) else {
+            return Ok(());
+        };
+        // Taking the key away, replacing it, changing the list of addresses or deleting the
+        // environment ends the connection within moments.
         let handle = session.handle();
         let s = self.s.clone();
         self.watcher = Some(tokio::spawn(async move {
@@ -404,14 +431,8 @@ impl Handler for Conn {
             tick.tick().await;
             loop {
                 tick.tick().await;
-                let current = env_ssh::Entity::find_by_id(env.id).one(&s.db).await;
-                let ok = match current {
-                    Ok(Some(row)) => {
-                        !row.fingerprint.is_empty() && authorize(&s, &env.name, &row.fingerprint, ip).await.is_some()
-                    }
-                    Ok(None) => false,
-                    Err(_) => true,
-                };
+                // A database error counts as "still allowed": a hiccup must not drop everybody.
+                let ok = authorize_checked(&s, &env, &signed_in_with, ip).await.unwrap_or(true);
                 if !ok {
                     handle
                         .disconnect(Disconnect::ByApplication, "acceso retirado".into(), "es".into())
@@ -573,6 +594,20 @@ mod tests {
         limits.failed(ip);
         assert!(limits.blocked(ip));
         assert!(!limits.blocked("203.0.113.8".parse().unwrap()));
+    }
+
+    #[test]
+    fn a_connection_ends_when_its_key_is_replaced_or_its_address_leaves_the_list() {
+        let ip: IpAddr = "203.0.113.7".parse().unwrap();
+        // Same key, address on the list: it goes on.
+        assert!(may_continue("SHA256:old", "203.0.113.7", "SHA256:old", ip));
+        // A new key for the environment: the old connection must not survive it.
+        assert!(!may_continue("SHA256:new", "203.0.113.7", "SHA256:old", ip));
+        // Key taken away.
+        assert!(!may_continue("", "203.0.113.7", "SHA256:old", ip));
+        // Address no longer listed, or the list emptied.
+        assert!(!may_continue("SHA256:old", "198.51.100.0/24", "SHA256:old", ip));
+        assert!(!may_continue("SHA256:old", "", "SHA256:old", ip));
     }
 
     #[test]

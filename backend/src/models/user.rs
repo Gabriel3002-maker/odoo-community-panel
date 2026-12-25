@@ -16,6 +16,9 @@ pub struct Model {
     /// May start projects of their own. People invited to a project may not.
     pub can_create: bool,
     pub disabled: bool,
+    /// Sessions signed in before this moment no longer work (set when the password changes).
+    #[serde(skip)]
+    pub sessions_valid_from: Option<DateTimeUtc>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

@@ -271,8 +271,15 @@ export const api = {
   setDisabled: (id: string, disabled: boolean) =>
     json(`/users/${id}/disabled`, { method: "PUT", body: JSON.stringify({ disabled }) }),
 
-  changePassword: (current: string, next: string) =>
-    json("/auth/password", { method: "PUT", body: JSON.stringify({ current, new: next }) }),
+  // The password change ends the account's other sessions; the answer has a fresh token for this one.
+  changePassword: async (current: string, next: string) => {
+    const r = await json<{ changed: boolean; token?: string }>("/auth/password", {
+      method: "PUT",
+      body: JSON.stringify({ current, new: next }),
+    });
+    if (r.token) setToken(r.token);
+    return r;
+  },
 
   projects: () => json<ProjectSummary[]>("/projects"),
   createProject: (name: string, odoo_version: string, branch: string, email: string, password: string) =>

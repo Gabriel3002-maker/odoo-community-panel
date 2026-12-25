@@ -73,6 +73,7 @@ pub(crate) async fn insert_user(
         is_admin: Set(first),
         can_create: Set(can_create),
         disabled: Set(false),
+        sessions_valid_from: Set(None),
     };
     Ok(row.insert(db).await?)
 }
@@ -206,11 +207,14 @@ pub async fn change_password(
     let update = user::ActiveModel {
         id: Set(u.id),
         password_hash: Set(hash(&c.new)?),
+        // Every other session of this account ends; this one goes on with the new token.
+        sessions_valid_from: Set(Some(chrono::Utc::now())),
         ..Default::default()
     };
     update.update(&s.db).await?;
     FAILURES.lock().unwrap().0.remove(&key);
-    Ok(Json(json!({ "changed": true })))
+    let token = create_token(u.id, &s.config.jwt_secret)?;
+    Ok(Json(json!({ "changed": true, "token": token })))
 }
 
 #[derive(Deserialize)]
@@ -347,6 +351,8 @@ pub async fn reset(
     user::ActiveModel {
         id: Set(u.id),
         password_hash: Set(hash(&r.password)?),
+        // Whoever had the old password must not keep a session.
+        sessions_valid_from: Set(Some(Utc::now())),
         ..Default::default()
     }
     .update(&s.db)

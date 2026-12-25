@@ -11,6 +11,8 @@ El panel controla Docker en tu servidor y guarda credenciales. Tratalo como una 
 - **Webhooks de GitHub:** se aceptan solo con la firma HMAC correcta.
 - **Borrados:** eliminar un proyecto o un entorno pide escribir su nombre exacto en el panel.
 - **Panel:** HTTPS con certificado valido y cabecera HSTS en el sitio del panel.
+- **Sesiones y claves:** cambiar o restablecer la contrasena cierra las demas sesiones de esa cuenta. Cambiar la clave SSH de un entorno corta las conexiones SSH que seguian abiertas con la clave anterior (en unos 20 segundos).
+- **Tokens de GitHub:** los comandos de git del panel no confian en la configuracion del checkout (`.git/config`), que un desarrollador puede editar: parten de una propia, de modo que el token no puede enviarse a otro servidor ni a un comando elegido por el.
 
 ## Que NO protege (limites conocidos)
 
@@ -19,7 +21,7 @@ El panel controla Docker en tu servidor y guarda credenciales. Tratalo como una 
 - **Quien desarrolla ejecuta codigo en tu servidor:** un desarrollador puede ejecutar lo que quiera dentro de los contenedores de su proyecto. Los limites de arriba reducen el alcance, pero no equivalen a un aislamiento de maquina virtual. No des acceso de desarrollador a quien no sea de confianza.
 - **Datos reales en staging:** el staging es una copia de produccion (neutralizada: sin correos ni cron). Quien entre a staging ve datos reales de produccion.
 - **Confirmaciones solo en la pantalla:** pedir el nombre antes de borrar es de la interfaz; la API acepta el borrado de quien tenga permiso.
-- **Sesiones:** cambiar la contrasena con un enlace de recuperacion no cierra las sesiones ya abiertas.
+- **Sesiones:** el token de sesion se guarda en el navegador (`localStorage`) y dura 24 horas, asi que una falla XSS en el panel lo robaria. La pagina envia una politica de contenido (CSP) en modo "solo informar" mientras se comprueba que no rompe el editor ni la terminal; aun no bloquea nada.
 - **Sin auditoria externa:** el codigo no ha sido revisado por terceros.
 
 ## Recomendaciones para el servidor
