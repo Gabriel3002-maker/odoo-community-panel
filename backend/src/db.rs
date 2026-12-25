@@ -104,6 +104,7 @@ pub async fn init(config: &Config) -> anyhow::Result<DatabaseConnection> {
         "ALTER TABLE users ADD COLUMN IF NOT EXISTS is_admin boolean NOT NULL DEFAULT false",
         "ALTER TABLE users ADD COLUMN IF NOT EXISTS can_create boolean NOT NULL DEFAULT true",
         "ALTER TABLE users ADD COLUMN IF NOT EXISTS disabled boolean NOT NULL DEFAULT false",
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS sessions_valid_from timestamptz",
         "ALTER TABLE instances ADD COLUMN IF NOT EXISTS created_by uuid",
         // The panel's first account runs it; whoever made a project leads it.
         "UPDATE users SET is_admin = true WHERE id = (SELECT id FROM users ORDER BY created_at LIMIT 1) \
