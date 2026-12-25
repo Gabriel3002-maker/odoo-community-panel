@@ -6,13 +6,20 @@ use std::time::Duration;
 use uuid::Uuid;
 
 // Exit codes: 6 there is no checkout.
-const CHANGES_SCRIPT: &str = r#"cd "/mnt/extra-addons/$DIR" 2>/dev/null && [ -d .git ] || exit 6
-git -c core.fileMode=false -c core.fsmonitor=false status --porcelain -z -uall --no-renames | tr '\0' '\n' | sed 's/^/CHANGE /'"#;
+pub(super) const CHANGES_SCRIPT: &str = concat!(
+    git_safe_config!(),
+    r#"cd "/mnt/extra-addons/$DIR" 2>/dev/null && [ -d .git ] || exit 6
+safe_config .
+git -c core.fileMode=false -c core.fsmonitor=false status --porcelain -z -uall --no-renames | tr '\0' '\n' | sed 's/^/CHANGE /'"#
+);
 
 // Exit codes: 5 a chosen file changed on GitHub, 6 the branch cannot be read, 7 nothing to commit,
 // 8 the push was rejected. The checkout may be behind GitHub; the commit always goes on top of it.
-const COMMIT_SCRIPT: &str = r#"set -e
-cd "/mnt/extra-addons/$DIR"
+pub(super) const COMMIT_SCRIPT: &str = concat!(
+    "set -e\n",
+    git_safe_config!(),
+    r#"cd "/mnt/extra-addons/$DIR"
+safe_config .
 G="git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.fileMode=false -c core.quotepath=false --literal-pathspecs"
 HDR=""
 if [ -n "$GIT_TOKEN" ]; then
@@ -44,7 +51,8 @@ if ! remote push -q "$REPO_URL" "HEAD:refs/heads/$BRANCH"; then
   $G reset -q "$NEW"
   exit 8
 fi
-echo "SHA $($G rev-parse HEAD)""#;
+echo "SHA $($G rev-parse HEAD)""#
+);
 
 pub struct Commit<'a> {
     pub dir: &'a str,

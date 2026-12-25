@@ -371,6 +371,22 @@ user.write({'login': login, 'email': login, 'password': os.environ['ADMIN_PW'], 
 env.cr.commit()
 "#;
 
+/// Shell that makes a checkout's git configuration the panel's own. Whoever has a shell in an
+/// environment can edit `.git/config`, and git obeys it: `url.<x>.insteadOf` or a changed remote send
+/// the token (an HTTP header) to another host, and a `filter.<x>.clean` command runs with the token
+/// in its environment. Every script that carries the token starts with this.
+macro_rules! git_safe_config {
+    () => {
+        r#"export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+safe_config() {
+  [ -d "$1/.git" ] || return 0
+  printf '[core]\n\trepositoryformatversion = 0\n\tfilemode = false\n\tbare = false\n' > "$1/.git/config"
+  rm -f "$1/.git/info/attributes"
+}
+"#
+    };
+}
+
 mod backup;
 pub mod exec;
 pub mod git;
@@ -403,8 +419,11 @@ pub struct GitCheckout<'a> {
 }
 
 // Token goes in an HTTP header via argv (never in the remote URL / .git/config).
-const GIT_SCRIPT: &str = r#"set -e
-cd /mnt/extra-addons
+const GIT_SCRIPT: &str = concat!(
+    "set -e\n",
+    git_safe_config!(),
+    r#"cd /mnt/extra-addons
+safe_config "$DIR"
 HDR=""
 if [ -n "$GIT_TOKEN" ]; then
   HDR="Authorization: Basic $(printf 'x-access-token:%s' "$GIT_TOKEN" | base64 | tr -d '\n')"
@@ -438,7 +457,7 @@ if [ -n "$KEEP" ]; then
   cd "$DIR"
 elif [ -d "$DIR/.git" ]; then
   cd "$DIR"
-  retry git -c "http.extraheader=$HDR" fetch --depth 1 origin "$BRANCH"
+  retry git -c "http.extraheader=$HDR" fetch --depth 1 "$REPO_URL" "$BRANCH"
   # Unlike reset, this leaves the local branch named after what is checked out.
   git checkout -q -f -B "$BRANCH" FETCH_HEAD
 else
@@ -453,7 +472,8 @@ else
   rm -f "$CFG/$DIR"
 fi
 git log -1 --format='COMMIT_INFO %an%x09%s'
-git rev-parse HEAD"#;
+git rev-parse HEAD"#
+);
 
 #[derive(Clone)]
 pub struct Orchestrator {
@@ -1293,7 +1313,25 @@ impl Orchestrator {
 
 #[cfg(test)]
 mod tests {
-    use super::without_demo_flag;
+    use super::{without_demo_flag, GIT_SCRIPT};
+
+    /// The token must never meet a remote or a command that the checkout's own `.git/config` chose.
+    #[test]
+    fn git_scripts_start_from_the_panels_own_git_config() {
+        let scripts = [GIT_SCRIPT, super::git::COMMIT_SCRIPT, super::git::CHANGES_SCRIPT];
+        for s in scripts {
+            assert!(s.contains("GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null"));
+            assert!(s.contains("safe_config"));
+            assert!(
+                s.find("safe_config ").unwrap() < s.find("git -c").unwrap(),
+                "config must be reset before any git command"
+            );
+            assert!(
+                !s.contains(" origin "),
+                "the remote comes from the panel, not from the checkout"
+            );
+        }
+    }
 
     #[test]
     fn demo_data_flag_depends_on_the_odoo_version() {
