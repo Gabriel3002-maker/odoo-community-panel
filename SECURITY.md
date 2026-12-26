@@ -11,7 +11,7 @@ El panel controla Docker en tu servidor y guarda credenciales. Tratalo como una 
 - **Webhooks de GitHub:** se aceptan solo con la firma HMAC correcta.
 - **Borrados:** eliminar un proyecto o un entorno pide escribir su nombre exacto en el panel.
 - **Panel:** HTTPS con certificado valido y cabecera HSTS en el sitio del panel.
-- **Sesiones y claves:** cambiar o restablecer la contrasena cierra las demas sesiones de esa cuenta. Cambiar la clave SSH de un entorno corta las conexiones SSH que seguian abiertas con la clave anterior (en unos 20 segundos).
+- **Sesiones y claves:** cambiar o restablecer la contrasena cierra las demas sesiones de esa cuenta. Cambiar la clave SSH de un entorno corta las conexiones SSH que seguian abiertas con la clave anterior (en unos 20 segundos). La puerta SSH acepta como maximo 200 conexiones a la vez y 20 por direccion, y cierra la que no termina de autenticarse en 2 minutos, para que una inundacion de conexiones inactivas no agote los descriptores del proceso del panel.
 - **Tokens de GitHub:** los comandos de git del panel no confian en la configuracion del checkout (`.git/config`), que un desarrollador puede editar: parten de una propia, de modo que el token no puede enviarse a otro servidor ni a un comando elegido por el.
 
 ## Que NO protege (limites conocidos)

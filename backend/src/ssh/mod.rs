@@ -40,9 +40,27 @@ const MAX_COMMAND: usize = 8 * 1024;
 /// How long a connection from the same address to the same environment goes unrecorded after one was.
 const NOTE_EVERY: Duration = Duration::from_secs(10 * 60);
 
+/// Connections the door has open at once, whoever they belong to. Every one holds a file descriptor of
+/// the panel's process, which also serves the web: a flood of idle sockets must not use them all up.
+const MAX_TOTAL_CONNECTIONS: usize = 200;
+/// Connections one address may have open at once (scp and sftp open one each).
+const MAX_CONNECTIONS_PER_IP: usize = 20;
+/// How long a connection has to finish signing in before it is dropped, as sshd's LoginGraceTime.
+const SIGN_IN_TIME: Duration = Duration::from_secs(120);
+/// How often a failing `accept` is written to the log.
+const ACCEPT_LOG_EVERY: Duration = Duration::from_secs(30);
+
+/// Open connections, in total and per address.
+#[derive(Default)]
+struct OpenConnections {
+    total: usize,
+    per_ip: HashMap<IpAddr, usize>,
+}
+
 /// What the connections of all clients have in common.
 #[derive(Default)]
 pub struct Limits {
+    connections: Mutex<OpenConnections>,
     failures: Mutex<HashMap<IpAddr, Vec<Instant>>>,
     open: Mutex<HashMap<Uuid, usize>>,
     /// When a connection from an address to an environment was last written to its history.
@@ -85,6 +103,21 @@ impl Limits {
         map.entry(ip).or_default().push(Instant::now());
     }
 
+    /// A place for one more connection from `ip`, or `None` when the door or that address is full.
+    fn take_connection(self: &Arc<Self>, ip: IpAddr) -> Option<OpenGuard> {
+        let mut open = self.connections.lock().unwrap();
+        let from_ip = open.per_ip.get(&ip).copied().unwrap_or(0);
+        if open.total >= MAX_TOTAL_CONNECTIONS || from_ip >= MAX_CONNECTIONS_PER_IP {
+            return None;
+        }
+        open.total += 1;
+        open.per_ip.insert(ip, from_ip + 1);
+        Some(OpenGuard {
+            limits: self.clone(),
+            ip,
+        })
+    }
+
     fn take_slot(self: &Arc<Self>, env: Uuid) -> Option<Slot> {
         let mut open = self.open.lock().unwrap();
         let n = open.entry(env).or_insert(0);
@@ -96,6 +129,25 @@ impl Limits {
             limits: self.clone(),
             env,
         })
+    }
+}
+
+/// One of the door's connection places, given back when the connection ends.
+struct OpenGuard {
+    limits: Arc<Limits>,
+    ip: IpAddr,
+}
+
+impl Drop for OpenGuard {
+    fn drop(&mut self) {
+        let mut open = self.limits.connections.lock().unwrap();
+        open.total = open.total.saturating_sub(1);
+        if let Some(n) = open.per_ip.get_mut(&self.ip) {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                open.per_ip.remove(&self.ip);
+            }
+        }
     }
 }
 
@@ -183,9 +235,61 @@ pub async fn run(s: AppState) {
         s,
         limits: Arc::new(Limits::default()),
     };
+    let config = Arc::new(config);
+    let listener = match tokio::net::TcpListener::bind(("0.0.0.0", port)).await {
+        Ok(l) => l,
+        Err(e) => {
+            log::error!("ssh: no se pudo abrir el puerto {port}: {e}");
+            return;
+        }
+    };
     log::info!("ssh: escuchando en el puerto {port}");
-    if let Err(e) = door.run_on_address(Arc::new(config), ("0.0.0.0", port)).await {
-        log::error!("ssh: el servidor se detuvo: {e}");
+    // The accept loop is our own: russh's ends for good the first time `accept` fails (out of file
+    // descriptors, say), which a flood of idle connections could make happen.
+    let mut last_logged: Option<Instant> = None;
+    loop {
+        let (socket, peer) = match listener.accept().await {
+            Ok(accepted) => accepted,
+            Err(e) => {
+                if !matches!(last_logged, Some(t) if t.elapsed() < ACCEPT_LOG_EVERY) {
+                    log::error!("ssh: no se pudo aceptar una conexion: {e}");
+                    last_logged = Some(Instant::now());
+                }
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                continue;
+            }
+        };
+        // Past the limits the connection is closed at once, before it costs anything more.
+        let Some(guard) = door.limits.take_connection(peer.ip()) else {
+            continue;
+        };
+        let (signed_in_tx, signed_in_rx) = tokio::sync::watch::channel(false);
+        let mut handler = door.new_client(Some(peer));
+        handler.signed_in = Some(signed_in_tx);
+        let config = config.clone();
+        tokio::spawn(async move {
+            let _guard = guard;
+            if config.nodelay {
+                socket.set_nodelay(true).ok();
+            }
+            // One deadline for the whole sign-in: the greeting, the key exchange and the key.
+            let deadline = tokio::time::Instant::now() + SIGN_IN_TIME;
+            let started = tokio::time::timeout_at(deadline, russh::server::start_stream(config, socket, handler)).await;
+            let Ok(Ok((_handle, session))) = started else {
+                return;
+            };
+            tokio::pin!(session);
+            let too_slow = async {
+                tokio::time::sleep_until(deadline).await;
+                if *signed_in_rx.borrow() {
+                    std::future::pending::<()>().await;
+                }
+            };
+            tokio::select! {
+                _ = &mut session => {}
+                () = too_slow => {}
+            }
+        });
     }
 }
 
@@ -230,6 +334,7 @@ impl Server for Door {
             ptys: HashMap::new(),
             live: HashMap::new(),
             watcher: None,
+            signed_in: None,
         }
     }
 }
@@ -257,6 +362,8 @@ struct Conn {
     ptys: HashMap<ChannelId, (u32, u32)>,
     live: HashMap<ChannelId, Live>,
     watcher: Option<tokio::task::JoinHandle<()>>,
+    /// Tells the task that owns the connection that it signed in, so it is not dropped for being slow.
+    signed_in: Option<tokio::sync::watch::Sender<bool>>,
 }
 
 impl Drop for Conn {
@@ -416,6 +523,9 @@ impl Handler for Conn {
     }
 
     async fn auth_succeeded(&mut self, session: &mut Session) -> Result<(), Self::Error> {
+        if let Some(tx) = &self.signed_in {
+            tx.send(true).ok();
+        }
         let (Some(env), Some(ip)) = (self.env().cloned(), self.peer) else {
             return Ok(());
         };
@@ -620,6 +730,34 @@ mod tests {
         // Another address or another environment is its own story.
         assert!(limits.should_note(env, "203.0.113.8".parse().unwrap()));
         assert!(limits.should_note(other, ip));
+    }
+
+    #[test]
+    fn the_door_and_each_address_take_a_limited_number_of_connections() {
+        let limits = Arc::new(Limits::default());
+        let ip: IpAddr = "203.0.113.7".parse().unwrap();
+        let mut held: Vec<_> = (0..MAX_CONNECTIONS_PER_IP)
+            .filter_map(|_| limits.take_connection(ip))
+            .collect();
+        assert_eq!(held.len(), MAX_CONNECTIONS_PER_IP);
+        // That address is full, another is not.
+        assert!(limits.take_connection(ip).is_none());
+        assert!(limits.take_connection("203.0.113.8".parse().unwrap()).is_some());
+        // A place given back can be used again.
+        held.pop();
+        assert!(limits.take_connection(ip).is_some());
+        // Many addresses cannot go past the door's own total.
+        let many: Vec<_> = (0..=255u8)
+            .flat_map(|b| (0..2u8).map(move |a| IpAddr::from([198, 51, a, b])))
+            .filter_map(|addr| limits.take_connection(addr))
+            .collect();
+        let total = limits.connections.lock().unwrap().total;
+        assert_eq!(total, MAX_TOTAL_CONNECTIONS);
+        assert!(many.len() < 512);
+        drop(many);
+        drop(held);
+        assert_eq!(limits.connections.lock().unwrap().total, 0);
+        assert!(limits.connections.lock().unwrap().per_ip.is_empty());
     }
 
     #[test]
